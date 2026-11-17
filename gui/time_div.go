@@ -1268,7 +1268,7 @@ func (scp *ScpDesc) onComplexTriggerChange(checked bool) {
 }
 
 func (scp *ScpDesc) onTriggerTypeChange(option string, ex selectscroll.Exception) {
-	if scp.getActiveFunctionIndex() == ffTabIndex && (option == settings.TriggerTypeInterval ||
+	if isFreqSweepFunction(scp.getActiveFunctionIndex()) && (option == settings.TriggerTypeInterval ||
 		option == settings.TriggerTypePulseWidth || option == settings.TriggerTypeDropout || option == settings.TriggerTypeWindowDropout) {
 		scp.psControl.ShowDisplayStatus(ErrWrongFfTrigger, control.Warning)
 	} else if scp.status != nil && scp.status.Code() == StatusWrongFfTrigger {

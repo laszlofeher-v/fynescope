@@ -90,12 +90,16 @@ func (scp *ScpDesc) buildInternalGenMsg(on bool) *control.GeneratorDescMsg {
 }
 
 func (scp *ScpDesc) applyInternalGenSettingsSync(on bool, done chan struct{}) {
+	if scp.suppressGenPanelApply {
+		if done != nil {
+			done <- struct{}{}
+		}
+		return
+	}
 	msg := scp.buildInternalGenMsg(on)
 	msg.Done = done
 	if scp.psControl != nil {
-		go func(m *control.GeneratorDescMsg) {
-			scp.psControl.SetGenerator(m)
-		}(msg)
+		scp.enqueueGenerator(msg)
 	} else if done != nil {
 		done <- struct{}{}
 	}

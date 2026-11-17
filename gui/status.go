@@ -3,6 +3,7 @@ package gui
 import (
 	"fynescope/control"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -22,6 +23,8 @@ const (
 	StatusWrongFfTrigger
 	// StatusChannelNoActiveGen indicates the requested channel has no connected signal generator source.
 	StatusChannelNoActiveGen
+	// StatusDemoFfGenOff indicates demo sweep generator is disabled during f(f)/Nyquist sweep.
+	StatusDemoFfGenOff
 	// StatusCannotZoomOut indicates time-zoom reached the maximum outer snapshot window bounds.
 	StatusCannotZoomOut
 	// StatusGeneralError indicates an unclassified general or fatal scope error.
@@ -32,14 +35,21 @@ const (
 // and goroutine channels for displaying and fading out status notifications.
 type InitStatus struct {
 	label      *widget.Label
-	code       StatusCode
+	code       atomic.Int32
 	statusChan chan statusMessage
 	statusQuit chan struct{}
 }
 
 // Code returns the current active StatusCode.
 func (is *InitStatus) Code() StatusCode {
-	return is.code
+	return StatusCode(is.code.Load())
+}
+
+func (scp *ScpDesc) stopStatus() {
+	if scp != nil && scp.status != nil && scp.status.statusQuit != nil {
+		close(scp.status.statusQuit)
+		scp.status.statusQuit = nil
+	}
 }
 
 // statusMessage encapsulates a status bar update message and its associated status code.
@@ -61,6 +71,15 @@ func (scp *ScpDesc) initStatus() {
 
 	// Background goroutine that receives status messages, renders them with Danger importance,
 	// and gradually fades/clears the message after errorDisplayTime seconds.
+	applyMsg := func(m statusMessage) {
+		scp.status.code.Store(int32(m.code))
+		text := m.text
+		fyne.Do(func() {
+			scp.status.label.Text = text
+			scp.status.label.Importance = widget.DangerImportance
+			scp.status.label.Refresh()
+		})
+	}
 	go func() {
 		var (
 			msg       statusMessage
@@ -74,32 +93,35 @@ func (scp *ScpDesc) initStatus() {
 				return
 			case msg = <-scp.status.statusChan:
 			}
+			applyMsg(msg)
 			count = 0
-			for count < errorDisplayTime {
+			for msg.text != "" && count < errorDisplayTime {
 				select {
 				case <-scp.status.statusQuit:
 					return
 				case msg = <-scp.status.statusChan:
 					count = 0
 					afterTime = time.Second
-					scp.status.label.Text = msg.text
-					scp.status.code = msg.code
-					fyne.Do(scp.status.label.Refresh)
-					scp.status.label.Importance = widget.DangerImportance
+					applyMsg(msg)
 				case <-time.After(afterTime):
 					if msg.text != "" {
 						count++
-						scp.status.label.Importance = widget.SuccessImportance
 						// Trim trailing character to create a disappearing text animation
 						msg.text = " " + msg.text[:len(msg.text)-1]
-						scp.status.label.Text = msg.text
-						fyne.Do(scp.status.label.Refresh)
+						nextText := msg.text
+						fyne.Do(func() {
+							scp.status.label.Importance = widget.SuccessImportance
+							scp.status.label.Text = nextText
+							scp.status.label.Refresh()
+						})
 					}
 				}
 			}
-			scp.status.label.Text = ""
-			scp.status.code = StatusNone
-			fyne.Do(scp.status.label.Refresh)
+			scp.status.code.Store(int32(StatusNone))
+			fyne.Do(func() {
+				scp.status.label.Text = ""
+				scp.status.label.Refresh()
+			})
 		}
 	}()
 
@@ -107,6 +129,7 @@ func (scp *ScpDesc) initStatus() {
 	statusMap := map[string]StatusCode{
 		ErrFrequencyCannotBeDetected:                StatusFrequencyCannotBeDetected,
 		ErrWrongFfTrigger:                           StatusWrongFfTrigger,
+		ErrDemoFfGenOff:                             StatusDemoFfGenOff,
 		"Cannot zoom out beyond Time Zoom snapshot": StatusCannotZoomOut,
 		"": StatusNone,
 	}
@@ -136,6 +159,7 @@ func (scp *ScpDesc) initStatus() {
 		if len(runes) > 60 {
 			dispText = string(runes[:57]) + "..."
 		}
+		scp.status.code.Store(int32(code))
 		msg := statusMessage{text: dispText, code: code}
 		// Send message non-blockingly, replacing any unread message in channel buffer
 		select {

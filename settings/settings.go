@@ -218,6 +218,17 @@ type (
 		ArbitraryDbRefV   float64 `yaml:"arbitrary_db_ref_v"`
 		XAxisLog          bool    `yaml:"x_axis_log"`
 	}
+	NyquistSettings struct {
+		UnitMode          string  `yaml:"unitmode"`
+		ShowUnitCircle    bool    `yaml:"showunitcircle"`
+		ShowNegFreqMirror bool    `yaml:"shownegfreqmirror"`
+		ShowFreqMarkers   bool    `yaml:"showfreqmarkers"`
+		ShowMargins       bool    `yaml:"showmargins"`
+		AutoScale         bool    `yaml:"autoscale"`
+		Zoom              float64 `yaml:"zoom"`
+		PanRe             float64 `yaml:"panre"`
+		PanIm             float64 `yaml:"panim"`
+	}
 	DecodeSettings struct {
 		Enabled       bool   `yaml:"enabled"`
 		Protocol      string `yaml:"protocol"` // "UART" or "SPI"
@@ -258,6 +269,7 @@ type (
 		ExtGen              [2]GeneratorSettings   `yaml:"extgen"` // External generator explicit settings
 		Dft                 DftSettings            `yaml:"dft"`
 		Ff                  FfSettings             `yaml:"ff"`
+		Nyquist             NyquistSettings        `yaml:"nyquist"`
 		VirtualChannels     []VirtualChSettings    `yaml:"virtualchannels"`
 		Decode              DecodeSettings         `yaml:"decode"`
 		Digital             DigitalSettings        `yaml:"digital"`
@@ -297,6 +309,21 @@ const (
 	defaultSamplerate           = "1"
 	defaultSampleRateUnit       = "ks/s"
 )
+
+// DefaultNyquistSettings returns the default display configuration for the Nyquist plot tab.
+func DefaultNyquistSettings() NyquistSettings {
+	return NyquistSettings{
+		UnitMode:          NyquistModeRatio,
+		ShowUnitCircle:    true,
+		ShowNegFreqMirror: false,
+		ShowFreqMarkers:   true,
+		ShowMargins:       true,
+		AutoScale:         true,
+		Zoom:              1.0,
+		PanRe:             0,
+		PanIm:             0,
+	}
+}
 
 func NewDefaultSettings() *PsSettings {
 	streamDefault := true
@@ -383,8 +410,9 @@ func NewDefaultSettings() *PsSettings {
 			Threshold:    0,
 			Hysteresis:   100,
 		},
-		Dft: DftSettings{MaxFreq: 1000000.0, MinFreq: 0, Window: WindowRectangular, DisplayUnit: UnitDBFS, Bins: 1024, SampleRate: "100", SampleRateUnit: "MS/s", ArbitraryDbRefV: 1.0, XAxisLog: false},
-		Ff:  FfSettings{ReferenceChannel: 0, MinFreq: 1000, MaxFreq: 10000, DisplayMode: UnitDBFS, PtsScreen: 100, TargetCycles: 20.0, DeltaT: 0.1, Amplitude: defaultAmplitude, ArbitraryDbRefV: 1.0, XAxisLog: true},
+		Dft:     DftSettings{MaxFreq: 1000000.0, MinFreq: 0, Window: WindowRectangular, DisplayUnit: UnitDBFS, Bins: 1024, SampleRate: "100", SampleRateUnit: "MS/s", ArbitraryDbRefV: 1.0, XAxisLog: false},
+		Ff:      FfSettings{ReferenceChannel: 0, MinFreq: 1000, MaxFreq: 10000, DisplayMode: UnitDBFS, PtsScreen: 100, TargetCycles: 20.0, DeltaT: 0.1, Amplitude: defaultAmplitude, ArbitraryDbRefV: 1.0, XAxisLog: true},
+		Nyquist: DefaultNyquistSettings(),
 		Digital: DigitalSettings{
 			Ports: [2]DigitalPortSettings{
 				{Enabled: false, Threshold: 1500},
@@ -527,6 +555,12 @@ func Load(fileName string) (*PsSettings, error) {
 
 	if settings.DigitalDemoGenPanel.Frequency <= 0 {
 		settings.DigitalDemoGenPanel.Frequency = defaultFrequency
+	}
+
+	if settings.Nyquist.UnitMode == "" {
+		settings.Nyquist = DefaultNyquistSettings()
+	} else if settings.Nyquist.Zoom <= 0 {
+		settings.Nyquist.Zoom = 1.0
 	}
 
 	if settings.Digital.Trigger.ChannelsLogic == "" {

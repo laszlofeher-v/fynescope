@@ -29,8 +29,14 @@ import (
 type bodePoint struct {
 	targetFreq float64 // The commanded/target sweep frequency set on the signal generator.
 	freq       float64 // The actual frequency measured from reference channel zero-crossings.
-	amp        float64 // The running-average amplitude (linear peak-to-peak voltage or dB ratio).
+	amp        float64 // The running-average amplitude (linear peak amplitude in mV).
 	ampSum     float64 // Accumulated amplitude sum used for running-average computation.
+	refAmp     float64 // Averaged reference channel amplitude in mV at this frequency.
+	refAmpSum  float64 // Accumulated reference amplitude sum for running-average computation.
+	re         float64 // Averaged real part of complex transfer ratio H = V_ch / V_ref.
+	im         float64 // Averaged imaginary part of complex transfer ratio H = V_ch / V_ref.
+	reSum      float64 // Accumulated real component sum for vector averaging.
+	imSum      float64 // Accumulated imaginary component sum for vector averaging.
 	phase      float64 // The relative phase in degrees, wrapped within the range (-180, +180].
 	phaseCos   float64 // Accumulated cosine components used for vector-based phase averaging.
 	phaseSin   float64 // Accumulated sine components used for vector-based phase averaging.
@@ -1391,7 +1397,7 @@ func (ff *ffViewer) setChDispOffset(chIndex int, dy float64, scroll bool) {
 			ff.scp.ffMaxFreqDisp.SetFloatValue(ff.scp.Settings.Ff.MaxFreq, 2)
 		}
 		ff.scp.SaveSettings()
-		ff.scp.applyFfGenSettings(ff.scp.Settings.FfGen.On)
+		ff.scp.applyActiveFfGenerator(ff.scp.Settings.FfGen.On)
 		if scroll {
 			ff.frequencyOffsetFraction = 0
 		} else {
@@ -1660,6 +1666,7 @@ func (scp *ScpDesc) ResetFfSweep() {
 	}
 	scp.ffLocker.Unlock()
 	scp.ffFullRefresh = true
+	scp.nyquistFullRefresh = true
 	scp.refreshRasters()
 }
 
@@ -2123,6 +2130,7 @@ func (scp *ScpDesc) processFfData() {
 	// Find the peak bin in the reference channel around the measured frequency
 	var refPeakBin int
 	var refPhase float64
+	var refMag float64
 	{
 		for j, v := range refBuf {
 			fftBuf[j] = float64(v)
@@ -2166,6 +2174,7 @@ func (scp *ScpDesc) processFfData() {
 			refPeakBin = 1
 		}
 		refPhase = cmplx.Phase(fftResult[refPeakBin])
+		refMag = cmplx.Abs(fftResult[refPeakBin]) / normFactor
 	}
 
 	// Now compute magnitudes and phases for all enabled channels at refPeakBin
@@ -2218,6 +2227,12 @@ func (scp *ScpDesc) processFfData() {
 
 		// Convert to degrees
 		relPhaseDeg := relPhaseRad * 180.0 / math.Pi
+		ratio := 0.0
+		if refMag > 0 {
+			ratio = mag / refMag
+		}
+		instRe := ratio * math.Cos(relPhaseRad)
+		instIm := ratio * math.Sin(relPhaseRad)
 
 		// Find if we already have a bodePoint for this targetFreq.
 		// When the sweep is controlling generator frequency, match the exact target
@@ -2237,10 +2252,17 @@ func (scp *ScpDesc) processFfData() {
 				matched = relDiff < 0.001
 			}
 			if matched {
-				// Accumulate amplitude as a running average (same as phase) to
+				// Accumulate amplitude and complex ratio as running averages to
 				// smooth out measurement noise and eliminate zig-zag spikes.
+				newCount := scp.bodeBuffers[i][idx].count + 1
 				scp.bodeBuffers[i][idx].ampSum += mag
-				scp.bodeBuffers[i][idx].amp = scp.bodeBuffers[i][idx].ampSum / float64(scp.bodeBuffers[i][idx].count+1)
+				scp.bodeBuffers[i][idx].amp = scp.bodeBuffers[i][idx].ampSum / float64(newCount)
+				scp.bodeBuffers[i][idx].refAmpSum += refMag
+				scp.bodeBuffers[i][idx].refAmp = scp.bodeBuffers[i][idx].refAmpSum / float64(newCount)
+				scp.bodeBuffers[i][idx].reSum += instRe
+				scp.bodeBuffers[i][idx].imSum += instIm
+				scp.bodeBuffers[i][idx].re = scp.bodeBuffers[i][idx].reSum / float64(newCount)
+				scp.bodeBuffers[i][idx].im = scp.bodeBuffers[i][idx].imSum / float64(newCount)
 				// Blend phase using running vector average for smooth results.
 				newRad := relPhaseDeg * math.Pi / 180.0
 				scp.bodeBuffers[i][idx].phaseCos += math.Cos(newRad)
@@ -2249,9 +2271,10 @@ func (scp *ScpDesc) processFfData() {
 					scp.bodeBuffers[i][idx].phaseSin,
 					scp.bodeBuffers[i][idx].phaseCos,
 				) * 180.0 / math.Pi
-				scp.bodeBuffers[i][idx].count++
+				scp.bodeBuffers[i][idx].count = newCount
 				scp.bodeBuffers[i][idx].needsDraw = true
 				scp.ffFullRefresh = true
+				scp.nyquistFullRefresh = true
 				found = true
 				break
 			}
@@ -2264,6 +2287,12 @@ func (scp *ScpDesc) processFfData() {
 				freq:       targetFreq,
 				amp:        mag,
 				ampSum:     mag,
+				refAmp:     refMag,
+				refAmpSum:  refMag,
+				re:         instRe,
+				im:         instIm,
+				reSum:      instRe,
+				imSum:      instIm,
 				phase:      relPhaseDeg,
 				phaseCos:   math.Cos(initRad),
 				phaseSin:   math.Sin(initRad),
@@ -2277,6 +2306,7 @@ func (scp *ScpDesc) processFfData() {
 				return scp.bodeBuffers[i][a].freq < scp.bodeBuffers[i][b].freq
 			})
 			scp.ffFullRefresh = true
+			scp.nyquistFullRefresh = true
 		}
 	}
 
@@ -2316,15 +2346,18 @@ func newDigitEntry() *digitEntry {
 // updateFfCurrentFreq retrieves the latest measured frequency
 // and updates the corresponding seven-segment frequency display widget.
 func (scp *ScpDesc) updateFfCurrentFreq() {
-	if scp.ffCurrentFreqDisp == nil {
-		return
-	}
 	f := scp.measuredFfFreq
 	if f <= 0 {
 		f = 0
 	}
-	scp.ffCurrentFreqDisp.SetFloatValue(f, 2)
-	scp.ffCurrentFreqDisp.Refresh()
+	if scp.ffCurrentFreqDisp != nil {
+		scp.ffCurrentFreqDisp.SetFloatValue(f, 2)
+		scp.ffCurrentFreqDisp.Refresh()
+	}
+	if scp.nyquistCurrentFreqDisp != nil {
+		scp.nyquistCurrentFreqDisp.SetFloatValue(f, 2)
+		scp.nyquistCurrentFreqDisp.Refresh()
+	}
 }
 
 // ensureFfFft lazily initialises (or re-initialises when the sample count changes) the shared

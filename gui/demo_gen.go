@@ -26,6 +26,12 @@ import (
 )
 
 func (scp *ScpDesc) applyDemoGenSettingsSync(ch genericps.ChannelId, genSettings *settings.GeneratorSettings, done chan struct{}) {
+	if scp.suppressGenPanelApply {
+		if done != nil {
+			done <- struct{}{}
+		}
+		return
+	}
 	msg := &control.GeneratorDescMsg{}
 	msg.Channel = ch
 	msg.On = genSettings.On
@@ -79,8 +85,7 @@ func (scp *ScpDesc) applyDemoGenSettingsSync(ch genericps.ChannelId, genSettings
 	}
 
 	if scp.psControl != nil {
-		msgCopy := msg
-		go func() { scp.psControl.SetDemoGen(msgCopy) }()
+		scp.enqueueDemoGen(msg)
 	} else if done != nil {
 		done <- struct{}{}
 	}

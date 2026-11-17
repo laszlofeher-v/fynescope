@@ -830,9 +830,13 @@ func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, 
 		}
 	}
 
-	if scp.controlTab != nil && scp.getActiveFunctionIndex() == ffTabIndex {
+	if scp.controlTab != nil && isFreqSweepFunction(scp.getActiveFunctionIndex()) {
 		scp.processFfData()
-		if scp.ffRaster != nil {
+		if scp.getActiveFunctionIndex() == nyquistTabIndex {
+			if scp.nyquistRaster != nil {
+				fyne.Do(scp.nyquistRaster.Refresh)
+			}
+		} else if scp.ffRaster != nil {
 			fyne.Do(scp.ffRaster.Refresh)
 		}
 	}

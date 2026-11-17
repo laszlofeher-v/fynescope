@@ -53,6 +53,7 @@ const (
 	// ErrFrequencyCannotBeDetected is returned when f(f) cannot lock onto the signal.
 	ErrFrequencyCannotBeDetected = "Frequency cannot be detected"
 	ErrWrongFfTrigger            = "Error: f(f) requires Simple, Advanced, or Window trigger"
+	ErrDemoFfGenOff              = "Sweep generator Off: enable 'On' in Generator Settings"
 )
 
 // Function (tab) indices. They identify the active scope function and are
@@ -72,12 +73,13 @@ const (
 	filterTabIndex
 	corrTabIndex
 	multiTabIndex
+	nyquistTabIndex
 )
 
 // tabNames holds the tab titles, indexed by the *TabIndex constants.
 // dontCare marks a disabled trigger source; chA..chD are channel shortcuts.
 var (
-	tabNames = []string{"f(t)", "f(v)", "FFT", "f(f)", "RLC", "digital", "gen", "extgen", "digGen", "vch", "decode", "filter", "corr", "multiscope"}
+	tabNames = []string{"f(t)", "f(v)", "FFT", "f(f)", "RLC", "digital", "gen", "extgen", "digGen", "vch", "decode", "filter", "corr", "multiscope", "Nyquist"}
 
 	dontCare genericps.ChannelId = -1 // trigger is disabled
 	chA                          = genericps.ChA
@@ -163,9 +165,19 @@ type (
 		ffScopeFullScreen                   rasterImage
 		ffScopeSignalScreen                 rasterImage
 		ffFullRefresh                       bool
+		nyquistScopeFullScreen              rasterImage
+		nyquistScopeSignalScreen            rasterImage
+		nyquistFullRefresh                  bool
 		screenLocker                        sync.Mutex
 		ffLocker                            sync.Mutex
 		settingsLocker                      sync.Mutex
+		demoGenQueueMu                      sync.Mutex
+		demoGenQueue                        []*control.GeneratorDescMsg
+		demoGenQueueActive                  bool
+		genQueueMu                          sync.Mutex
+		genQueue                            []*control.GeneratorDescMsg
+		genQueueActive                      bool
+		suppressGenPanelApply               bool
 		ffSweepQuit                         chan struct{}
 		ffSweepDataReady                    chan struct{}
 		ffSweepAcquireTime                  time.Time
@@ -191,6 +203,22 @@ type (
 		ffAmpDisp         *disp7.DigitArray
 		ffOffsetDisp      *disp7.DigitArray
 
+		nyquistCurrentFreqDisp *disp7.DigitArray
+		nyquistMinFreqDisp     *disp7.DigitArray
+		nyquistMaxFreqDisp     *disp7.DigitArray
+		nyquistStepFreqDisp    *disp7.DigitArray
+		nyquistDeltaTDisp      *disp7.DigitArray
+		nyquistAmpDisp         *disp7.DigitArray
+		nyquistOffsetDisp      *disp7.DigitArray
+		nyquistGenOnCheck      *widget.Check
+		ffGenOnCheck           *widget.Check
+		nyquistLogXCheck       *widget.Check
+		ffLogXCheck            *widget.Check
+		nyquistRefChecks       []*widget.Check
+		ffRefChecks            []*widget.Check
+		nyquistUnitSelect      *selectscroll.SelectScroll
+		nyquistAutoScaleCheck  *widget.Check
+
 		bodeBuffers                  [][]bodePoint
 		maxSamplingRate              uint32
 		segmentIndex                 uint32 // maxSamplingRate: sample/sec
@@ -200,6 +228,7 @@ type (
 		ftTab                        *container.TabItem
 		fvTab                        *container.TabItem
 		ffTab                        *container.TabItem
+		nyquistTab                   *container.TabItem
 		genTab                       *container.TabItem
 		digGenTab                    *container.TabItem
 		rlcTab                       *container.TabItem
@@ -277,8 +306,10 @@ type (
 		ftRaster                     *screenRaster
 		fvRaster                     *screenRaster
 		ffRaster                     *screenRaster
+		nyquistRaster                *screenRaster
 		fvViewer                     *fvViewer
 		ffViewer                     drawer // actually *ffViewer but drawer interface helps compilation here if not yet defined
+		nyquistViewer                drawer // actually *nyquistViewer
 		ipmSelect                    *selectscroll.SelectScroll
 		resSelect                    *selectscroll.SelectScroll
 		sampleRateSelect             *selectscroll.SelectScroll
@@ -313,6 +344,7 @@ type (
 		dftVChannelLabels          []dftVChannelLabelViewer
 		fvDrawers                  []drawer
 		ffDrawers                  []drawer
+		nyquistDrawers             []drawer
 		ftBottomLabelViewer        drawer
 		dftBottomLabelViewer       drawer
 		triggerPoint               drawer
@@ -335,6 +367,7 @@ type (
 		MultiEnabled               bool
 		FfAutoRangeEnabled         bool
 		useExtGenCheck             *widget.Check
+		nyquistUseExtGenCheck      *widget.Check
 		complexTriggerCheck        *widget.Check
 		complexTriggerFocus        *widget.Check
 		timeZoomButton             *widget.Button
@@ -551,6 +584,8 @@ func (scp *ScpDesc) saveRasterToPng() {
 		img = scp.fvScopeFullScreen
 	case ffTabIndex:
 		img = scp.ffScopeFullScreen
+	case nyquistTabIndex:
+		img = scp.nyquistScopeFullScreen
 	case rlcTabIndex:
 		img = scp.ftScopeFullScreen
 	default:
@@ -858,6 +893,10 @@ func (scp *ScpDesc) refreshRastersDirect() {
 		if scp.ffRaster != nil {
 			canvas.Refresh(scp.ffRaster)
 		}
+	case nyquistTabIndex:
+		if scp.nyquistRaster != nil {
+			canvas.Refresh(scp.nyquistRaster)
+		}
 	default:
 		if scp.ftRaster != nil {
 			canvas.Refresh(scp.ftRaster)
@@ -980,6 +1019,8 @@ func (scp *ScpDesc) build2000Gui() {
 	scp.dftTab = container.NewTabItem(tabNames[dftTabIndex], scp.wrapTabContent(dftLayout))
 	ffLayout := container.New(layout.NewVBoxLayout())
 	scp.ffTab = container.NewTabItem(tabNames[ffTabIndex], scp.wrapTabContent(ffLayout))
+	nyquistLayout := container.New(layout.NewVBoxLayout())
+	scp.nyquistTab = container.NewTabItem(tabNames[nyquistTabIndex], scp.wrapTabContent(nyquistLayout))
 	scp.rlcLayout = container.New(layout.NewVBoxLayout())
 	scp.rlcTab = container.NewTabItem(tabNames[rlcTabIndex], scp.wrapTabContent(scp.rlcLayout))
 	scp.filterLayout = container.NewMax()
@@ -1002,7 +1043,7 @@ func (scp *ScpDesc) build2000Gui() {
 	scp.multiLayout = scp.newMultiscopePanel(undockable)
 	scp.multiTab = container.NewTabItem(tabNames[multiTabIndex], scp.wrapTabContent(scp.multiLayout))
 	scp.controlTab = container.NewAppTabs(
-		scp.ftTab, scp.fvTab, scp.dftTab, scp.ffTab, scp.rlcTab, scp.digPortTab, scp.genTab, scp.extgenTab, scp.digGenTab, scp.vchTab, scp.decodeTab, scp.filterTab, scp.corrTab, scp.multiTab)
+		scp.ftTab, scp.fvTab, scp.dftTab, scp.ffTab, scp.nyquistTab, scp.rlcTab, scp.digPortTab, scp.genTab, scp.extgenTab, scp.digGenTab, scp.vchTab, scp.decodeTab, scp.filterTab, scp.corrTab, scp.multiTab)
 	if !scp.IsMSO {
 		scp.controlTab.Remove(scp.digPortTab)
 		scp.controlTab.Remove(scp.digGenTab)
@@ -1020,7 +1061,7 @@ func (scp *ScpDesc) build2000Gui() {
 		scp.controlTab.Remove(scp.multiTab)
 	}
 
-	scp.activeRasterContainer = container.NewMax(scp.ftRaster, scp.dftRaster, scp.fvRaster, scp.ffRaster)
+	scp.activeRasterContainer = container.NewMax(scp.ftRaster, scp.dftRaster, scp.fvRaster, scp.ffRaster, scp.nyquistRaster)
 	scp.digitalRasterContainer, scp.digitalRaster = scp.newDigitalRaster(scp.Window)
 	if scp.digitalRaster.tappable != nil {
 		addToTest(scp.digitalRaster.tappable, digitalRasterId, ftTabIndex)
@@ -1038,7 +1079,7 @@ func (scp *ScpDesc) build2000Gui() {
 
 		scp.Settings.Window.Function = newTab
 		switch newTab {
-		case ftTabIndex, fvTabIndex, dftTabIndex, ffTabIndex:
+		case ftTabIndex, fvTabIndex, dftTabIndex, ffTabIndex, nyquistTabIndex:
 			scp.Settings.Window.LastDispFunction = newTab
 		}
 		scp.SaveSettings()
@@ -1055,67 +1096,49 @@ func (scp *ScpDesc) build2000Gui() {
 			targetFunction = scp.Settings.Window.LastDispFunction
 		}
 
+		scp.ftRaster.Hide()
+		scp.dftRaster.Hide()
+		scp.fvRaster.Hide()
+		scp.ffRaster.Hide()
+		scp.nyquistRaster.Hide()
+
+		showTimeZoom := false
 		switch targetFunction {
 		case dftTabIndex:
-			scp.ftRaster.Hide()
-			scp.fvRaster.Hide()
-			scp.ffRaster.Hide()
 			scp.dftRaster.Show()
 			if scp.dftBottomLabelViewer != nil {
 				scp.dftBottomLabelViewer.enableRefresh()
 			}
-			if scp.timeZoomButton != nil {
-				scp.timeZoomButton.Hide()
-			}
-
 		case fvTabIndex:
-			scp.ftRaster.Hide()
-			scp.dftRaster.Hide()
-			scp.ffRaster.Hide()
 			scp.fvRaster.Show()
-			if scp.timeZoomButton != nil {
-				scp.timeZoomButton.Hide()
-			}
-
 		case ffTabIndex:
-			scp.ftRaster.Hide()
-			scp.dftRaster.Hide()
-			scp.fvRaster.Hide()
+			scp.ffFullRefresh = true
 			scp.ffRaster.Show()
-			if scp.timeZoomButton != nil {
-				scp.timeZoomButton.Hide()
-			}
-
+		case nyquistTabIndex:
+			scp.nyquistFullRefresh = true
+			scp.nyquistRaster.Show()
 		case rlcTabIndex:
 			scp.ftRaster.Show()
-			scp.dftRaster.Hide()
-			scp.fvRaster.Hide()
-			scp.ffRaster.Hide()
-			if scp.timeZoomButton != nil {
-				scp.timeZoomButton.Show()
-			}
-
+			showTimeZoom = true
 		default:
-			scp.dftRaster.Hide()
-			scp.fvRaster.Hide()
-			scp.ffRaster.Hide()
 			scp.ftRaster.Show()
-			if scp.timeZoomButton != nil {
+			showTimeZoom = true
+		}
+		if scp.timeZoomButton != nil {
+			if showTimeZoom {
 				scp.timeZoomButton.Show()
+			} else {
+				scp.timeZoomButton.Hide()
 			}
-
 		}
 
 		scp.updateAcquisitionParameters()
 		scp.activeRasterContainer.Refresh()
 
 		if scp.running {
-			if targetFunction == fvTabIndex || targetFunction == ffTabIndex {
-				if targetFunction == ffTabIndex && (scp.Settings.Trigger.Type == settings.TriggerTypeInterval || scp.Settings.Trigger.Type == settings.TriggerTypePulseWidth || scp.Settings.Trigger.Type == settings.TriggerTypeDropout || scp.Settings.Trigger.Type == settings.TriggerTypeWindowDropout) {
-					scp.psControl.ShowDisplayStatus(ErrWrongFfTrigger, control.Warning)
-				}
+			if isFreqSweepFunction(targetFunction) && (scp.Settings.Trigger.Type == settings.TriggerTypeInterval || scp.Settings.Trigger.Type == settings.TriggerTypePulseWidth || scp.Settings.Trigger.Type == settings.TriggerTypeDropout || scp.Settings.Trigger.Type == settings.TriggerTypeWindowDropout) {
+				scp.psControl.ShowDisplayStatus(ErrWrongFfTrigger, control.Warning)
 			}
-
 		}
 	}
 
@@ -1153,6 +1176,7 @@ func (scp *ScpDesc) build2000Gui() {
 	addToTest(scp.controlTab, fvFuncId, -1)
 	addToTest(scp.controlTab, dftFuncId, -1)
 	addToTest(scp.controlTab, ffFuncId, -1)
+	addToTest(scp.controlTab, nyquistFuncId, -1)
 	addToTest(scp.controlTab, rlcFuncId, -1)
 	addToTest(scp.controlTab, digPortFuncId, -1)
 	addToTest(scp.controlTab, genFuncId, -1)
@@ -1169,6 +1193,7 @@ func (scp *ScpDesc) build2000Gui() {
 	scp.newFvPanel(fvControls)
 	scp.newDftPanel(dftLayout)
 	scp.newFfPanel(ffLayout)
+	scp.newNyquistPanel(nyquistLayout)
 	scp.newRlcPanel(scp.rlcLayout)
 	scp.newDigitalFilterPanel(scp.filterLayout, undockable)
 	scp.newCorrPanel(scp.corrLayout, undockable)
@@ -1272,10 +1297,7 @@ func (scp *ScpDesc) build2000Gui() {
 			if scp.running {
 				scp.StopRunning()
 			}
-			if scp.status != nil && scp.status.statusQuit != nil {
-				close(scp.status.statusQuit)
-				scp.status.statusQuit = nil
-			}
+			scp.stopStatus()
 			scp.OnDisconnect()
 		})
 		addToTest(disconnectButton, "disconnectButton", -1)
@@ -1388,10 +1410,7 @@ func (scp *ScpDesc) build2000Gui() {
 		if scp.psControl != nil {
 			scp.psControl.Shutdown()
 		}
-		if scp.status != nil && scp.status.statusQuit != nil {
-			close(scp.status.statusQuit)
-			scp.status.statusQuit = nil
-		}
+		scp.stopStatus()
 		scp.App.Quit()
 	})
 	addToTest(logout, "logout", -1)
@@ -1635,7 +1654,7 @@ func (scp *ScpDesc) StartRunning() {
 	if scp.status != nil && scp.status.Code() == StatusFrequencyCannotBeDetected {
 		scp.psControl.ShowDisplayStatus("", control.Info)
 	}
-	if scp.getActiveFunctionIndex() == ffTabIndex {
+	if isFreqSweepFunction(scp.getActiveFunctionIndex()) {
 		if scp.Settings.Trigger.Type == settings.TriggerTypeInterval || scp.Settings.Trigger.Type == settings.TriggerTypePulseWidth || scp.Settings.Trigger.Type == settings.TriggerTypeDropout || scp.Settings.Trigger.Type == settings.TriggerTypeWindowDropout {
 			scp.psControl.ShowDisplayStatus(ErrWrongFfTrigger, control.Warning)
 		}
@@ -1644,13 +1663,7 @@ func (scp *ScpDesc) StartRunning() {
 			return
 		}
 		// Set up the generator in non-sweep mode; the app controls stepping.
-		if scp.psControl.IsDemo() {
-			scp.applyFfDemoGenSettings(false)
-			scp.applyFfDemoGenSettings(scp.Settings.FfGen.On)
-		} else {
-			scp.applyFfGenSettings(false)
-			scp.applyFfGenSettings(scp.Settings.FfGen.On)
-		}
+		scp.restartActiveFfGenerator()
 	} else {
 		if scp.Settings.GenPanel.On {
 			scp.applyInternalGenSettings(true)
@@ -1663,9 +1676,9 @@ func (scp *ScpDesc) StartRunning() {
 		// External generator frequency will be set via setGeneratorFreq during the sweep.
 	}
 
-	if scp.getActiveFunctionIndex() == ffTabIndex {
+	if isFreqSweepFunction(scp.getActiveFunctionIndex()) {
 		scp.ResetFfSweep()
-		// User requirement: When f(f) is selected then the run button starts the generators that are checked on.
+		// User requirement: When f(f) or Nyquist is selected then the run button starts the generators that are checked on.
 		// Start the application-controlled logarithmic frequency sweep.
 		scp.startFfSweep()
 	}
@@ -2013,17 +2026,20 @@ func (scp *ScpDesc) menuInit() (err error) {
 	scp.dftScopeFullScreen = scp.newScopeScreen(image.Point{1024, 768})
 	scp.fvScopeFullScreen = scp.newScopeScreen(image.Point{1024, 768})
 	scp.ffScopeFullScreen = scp.newScopeScreen(image.Point{1024, 768})
+	scp.nyquistScopeFullScreen = scp.newScopeScreen(image.Point{1024, 768})
 	scp.setRangeMargin()
 	scp.ftRaster = scp.newScreenRaster(scp.ftRasterGenerator, scp.Window, false, false, false, false)
 	scp.dftRaster = scp.newScreenRaster(scp.dftRasterGenerator, scp.Window, true, false, false, false)
 	scp.fvRaster = scp.newScreenRaster(scp.fvRasterGenerator, scp.Window, false, true, false, false)
 	scp.ffRaster = scp.newScreenRaster(scp.ffRasterGenerator, scp.Window, false, false, true, false)
+	scp.nyquistRaster = scp.newNyquistScreenRaster(scp.nyquistRasterGenerator, scp.Window)
 	scp.fvViewer = newFvViewer(scp.fvScopeFullScreen, image.Rect(0, 0, 1024, 768), scp)
 	scp.addFvDrawer(scp.fvViewer)
 	addToTest(scp.ftRaster, ftRasterId, ftTabIndex)
 	addToTest(scp.dftRaster, dftRasterId, dftTabIndex)
 	addToTest(scp.fvRaster, fvRasterId, fvTabIndex)
 	addToTest(scp.ffRaster, ffRasterId, ffTabIndex)
+	addToTest(scp.nyquistRaster, nyquistRasterId, nyquistTabIndex)
 	scp.themeChanged = createFlag()
 	scp.repartition = createFlag()
 	scp.tzRepartition = createFlag()
@@ -2089,6 +2105,8 @@ func (scp *ScpDesc) getFunctionIndex(tab *container.TabItem) int {
 		return dftTabIndex
 	case scp.ffTab:
 		return ffTabIndex
+	case scp.nyquistTab:
+		return nyquistTabIndex
 	case scp.rlcTab:
 		return rlcTabIndex
 	case scp.genTab:
@@ -2125,6 +2143,8 @@ func (scp *ScpDesc) getTabItem(funcIndex int) *container.TabItem {
 		return scp.dftTab
 	case ffTabIndex:
 		return scp.ffTab
+	case nyquistTabIndex:
+		return scp.nyquistTab
 	case rlcTabIndex:
 		return scp.rlcTab
 	case genTabIndex:

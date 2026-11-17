@@ -46,8 +46,8 @@ func (scp *ScpDesc) updateAcquisitionParameters() {
 		scp.maxScreenTime = samples / fs
 		scp.psControl.SetMaxScreenTime(scp.maxScreenTime)
 		scp.psControl.SetScopeScreenWidth(samples)
-	case ffTabIndex:
-		// f(f) Bode mode: automatically adapt the capture window so there are
+	case ffTabIndex, nyquistTabIndex:
+		// Frequency sweep mode (f(f) Bode and Nyquist): automatically adapt the capture window so there are
 		// ~20 full periods of the current signal in the buffer.  This gives the
 		// single-bin DFT plenty of cycles for good amplitude/phase SNR while
 		// keeping the sampling rate high enough to resolve the waveform.
@@ -92,11 +92,15 @@ func (scp *ScpDesc) updateAcquisitionParameters() {
 			scp.psControl.SetMaxScreenTime(scp.maxScreenTime)
 		}
 
-		// Use the f(f) raster pixel width if available, else fall back to f(t) width.
-		if scp.ffScopeSignalScreen != nil {
+		// Use the active sweep raster pixel width if available, else fall back to f(t) / estimated width.
+		if effectiveFunction == nyquistTabIndex && scp.nyquistScopeSignalScreen != nil {
+			scp.psControl.SetScopeScreenWidth(float64(scp.nyquistScopeSignalScreen.Bounds().Dx() - 1))
+		} else if scp.ffScopeSignalScreen != nil {
 			scp.psControl.SetScopeScreenWidth(float64(scp.ffScopeSignalScreen.Bounds().Dx() - 1))
 		} else if scp.ftScopeSignalScreen != nil {
 			scp.psControl.SetScopeScreenWidth(float64(scp.ftScopeSignalScreen.Bounds().Dx() - 1))
+		} else {
+			scp.psControl.SetScopeScreenWidth(scp.estimateFtSignalWidth())
 		}
 	default:
 		// Time domain mode: use time/div
@@ -124,18 +128,7 @@ func (scp *ScpDesc) updateAcquisitionParameters() {
 			}
 			scp.psControl.SetScopeScreenWidth(screenWidth)
 		} else {
-			// Estimate the expected F(t) signal screen width if it hasn't been drawn yet
-			w := float32(scp.Settings.Window.Width)
-			h := float32(scp.Settings.Window.Height)
-			if w == 0 {
-				w = 1024
-			}
-			if h == 0 {
-				h = 768
-			}
-			leftMargin, rightMargin := scp.clipFtChRangeScrs(w, h)
-			expectedDx := int(math.Round(float64(w-rightMargin))) - int(math.Round(float64(leftMargin)))
-			screenWidth := float64(expectedDx) * sampleMultiplier
+			screenWidth := scp.estimateFtSignalWidth() * sampleMultiplier
 			if screenWidth > 1000000 {
 				screenWidth = 1000000
 			}
@@ -144,6 +137,23 @@ func (scp *ScpDesc) updateAcquisitionParameters() {
 	}
 	scp.updateDftDataCollectionTime()
 	scp.updateStreamButtonVisibility()
+}
+
+func (scp *ScpDesc) estimateFtSignalWidth() float64 {
+	w := float32(scp.Settings.Window.Width)
+	h := float32(scp.Settings.Window.Height)
+	if w == 0 {
+		w = 1024
+	}
+	if h == 0 {
+		h = 768
+	}
+	leftMargin, rightMargin := scp.clipFtChRangeScrs(w, h)
+	expectedDx := int(math.Round(float64(w-rightMargin))) - int(math.Round(float64(leftMargin)))
+	if expectedDx < 100 {
+		expectedDx = 800
+	}
+	return float64(expectedDx)
 }
 
 func (scp *ScpDesc) inStreamMode() bool {
@@ -157,23 +167,28 @@ func (scp *ScpDesc) updateStreamButtonVisibility() {
 	if scp.streamEnableButton == nil {
 		return
 	}
-	if scp.maxScreenTime >= control.StreamThreshold {
-		scp.streamEnableButton.Show()
-	} else {
-		scp.streamEnableButton.Hide()
+	changed := false
+	wantStream := scp.maxScreenTime >= control.StreamThreshold
+	if scp.streamEnableButton.Visible() != wantStream {
+		if wantStream {
+			scp.streamEnableButton.Show()
+		} else {
+			scp.streamEnableButton.Hide()
+		}
+		changed = true
 	}
 	if scp.triggerDisplays != nil {
-		if scp.inStreamMode() {
-			scp.triggerDisplays.Hide()
-		} else {
-			if scp.triggerSource != dontCare {
+		wantTrigger := !scp.inStreamMode() && scp.triggerSource != dontCare
+		if scp.triggerDisplays.Visible() != wantTrigger {
+			if wantTrigger {
 				scp.triggerDisplays.Show()
 			} else {
 				scp.triggerDisplays.Hide()
 			}
+			changed = true
 		}
 	}
-	if scp.toolbar != nil {
+	if changed && scp.toolbar != nil {
 		scp.toolbar.Refresh()
 	}
 }

@@ -59,3 +59,9 @@ const (
 
 // RlcFilterTypeDisabled is the sentinel value for a disabled RLC filter.
 const RlcFilterTypeDisabled = "Disabled"
+
+// Nyquist plot quantity mode constants.
+const (
+	NyquistModeRatio   = "H (V/Vref)"
+	NyquistModeVoltage = "V (mV/V)"
+)

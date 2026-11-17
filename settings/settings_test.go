@@ -178,6 +178,37 @@ func TestLoad_DefaultsAndFallbacks(t *testing.T) {
 	assert.Equal(t, "1", loaded.Decode.StopBits)
 	assert.Equal(t, "None", loaded.Decode.Parity)
 	assert.GreaterOrEqual(t, len(loaded.DemoGenPanel), 4)
+	assert.Equal(t, NyquistModeRatio, loaded.Nyquist.UnitMode)
+	assert.True(t, loaded.Nyquist.ShowUnitCircle)
+	assert.True(t, loaded.Nyquist.ShowFreqMarkers)
+	assert.True(t, loaded.Nyquist.ShowMargins)
+	assert.True(t, loaded.Nyquist.AutoScale)
+	assert.Equal(t, 1.0, loaded.Nyquist.Zoom)
+}
+
+func TestNyquistSettingsPersistence(t *testing.T) {
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "nyquist_settings.yaml")
+
+	s := NewDefaultSettings()
+	s.Nyquist = NyquistSettings{
+		UnitMode:          NyquistModeVoltage,
+		ShowUnitCircle:    false,
+		ShowNegFreqMirror: true,
+		ShowFreqMarkers:   false,
+		ShowMargins:       false,
+		AutoScale:         false,
+		Zoom:              2.5,
+		PanRe:             -0.4,
+		PanIm:             0.25,
+	}
+
+	err := Save(filePath, s)
+	assert.NoError(t, err)
+
+	loaded, err := Load(filePath)
+	assert.NoError(t, err)
+	assert.Equal(t, s.Nyquist, loaded.Nyquist)
 }
 
 func TestWaveformFileNames(t *testing.T) {

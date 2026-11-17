@@ -7,14 +7,26 @@ import (
 	"fyne.io/fyne/v2/container"
 )
 
+func isFreqSweepFunction(tabIndex int) bool {
+	return tabIndex == ffTabIndex || tabIndex == nyquistTabIndex
+}
+
 func (scp *ScpDesc) handleTabTransition(prevTab, newTab int) {
 	if prevTab == newTab {
 		return
 	}
 
-	// Transitioning from non-f(f) to f(f)
-	if prevTab != ffTabIndex && newTab == ffTabIndex {
-		// Force Sine wave for Bode plots across all generator configurations
+	// Keep f(f) and Nyquist control panels synchronized whenever switching between them.
+	if isFreqSweepFunction(newTab) {
+		scp.syncFreqSweepWidgets()
+		if isFreqSweepFunction(prevTab) && scp.psControl != nil && scp.psControl.IsDemo() {
+			_ = scp.resolveDemoFfActiveGens(scp.Settings.FfGen.On)
+		}
+	}
+
+	// Transitioning from non-frequency-sweep tab to f(f) or Nyquist
+	if !isFreqSweepFunction(prevTab) && isFreqSweepFunction(newTab) {
+		// Force Sine wave for frequency response plots across all generator configurations
 		scp.Settings.GenPanel.WaveType = genericps.Sine
 		for i := 0; i < len(scp.Settings.ExtGen); i++ {
 			scp.Settings.ExtGen[i].WaveType = genericps.Sine
@@ -25,14 +37,17 @@ func (scp *ScpDesc) handleTabTransition(prevTab, newTab int) {
 
 		scp.SaveSettings()
 
-		// Refresh generator panels to reflect Sine wave selection in UI
+		// Refresh generator panels to reflect Sine wave selection in UI without
+		// sending time-domain generator configs that would clobber the sweep.
 		if scp.genLayout != nil {
+			scp.suppressGenPanelApply = true
 			scp.genLayout.RemoveAll()
 			if scp.psControl != nil && scp.psControl.IsDemo() {
 				scp.newDemoGenPanel(scp.genLayout, !scp.isMobileLayout())
 			} else {
 				scp.newGenPanel(scp.genLayout)
 			}
+			scp.suppressGenPanelApply = false
 		}
 
 		if scp.extgenLayout != nil && scp.ExtGenEnabled {
@@ -40,20 +55,13 @@ func (scp *ScpDesc) handleTabTransition(prevTab, newTab int) {
 			scp.extgenLayout.Add(scp.newExtGenTab(!scp.isMobileLayout()))
 		}
 
-		if scp.ffAmpDisp != nil {
-			scp.ffAmpDisp.SetValue(int(scp.Settings.FfGen.Amplitude))
-			scp.ffAmpDisp.Refresh()
-		}
+		scp.syncFreqSweepWidgets()
 
 		if scp.psControl != nil {
 			if scp.Settings.Ff.UseExternalGen && scp.extGen.Connected() {
 				scp.syncExtGenSettings()
-			} else if scp.psControl.IsDemo() {
-				scp.applyFfDemoGenSettings(false)
-				scp.applyFfDemoGenSettings(scp.Settings.FfGen.On)
 			} else {
-				scp.applyFfGenSettings(false)
-				scp.applyFfGenSettings(scp.Settings.FfGen.On)
+				scp.restartActiveFfGenerator()
 			}
 		}
 		if scp.running {
@@ -62,12 +70,14 @@ func (scp *ScpDesc) handleTabTransition(prevTab, newTab int) {
 		}
 	}
 
-	// Transitioning from f(f) to non-f(f)
-	if prevTab == ffTabIndex && newTab != ffTabIndex {
-		if scp.status.Code() == StatusWrongFfTrigger {
+	// Transitioning from f(f)/Nyquist to non-frequency-sweep tab
+	if isFreqSweepFunction(prevTab) && !isFreqSweepFunction(newTab) {
+		if scp.status != nil && (scp.status.Code() == StatusWrongFfTrigger ||
+			scp.status.Code() == StatusDemoFfGenOff ||
+			scp.status.Code() == StatusChannelNoActiveGen) {
 			scp.psControl.ShowDisplayStatus("", control.Info)
 		}
-		scp.stopFfSweep() // stop any running Bode sweep
+		scp.stopFfSweep() // stop any running frequency sweep
 		if scp.psControl != nil && scp.psControl.IsDemo() {
 			for i := 0; i < int(scp.channelCount); i++ {
 				scp.applyDemoGenSettings(genericps.ChannelId(i), &scp.Settings.DemoGenPanel[i])
@@ -93,6 +103,8 @@ func (scp *ScpDesc) shouldDrawRaster(targetTabIndex int) bool {
 		targetTab = scp.dftTab
 	case ffTabIndex:
 		targetTab = scp.ffTab
+	case nyquistTabIndex:
+		targetTab = scp.nyquistTab
 	}
 	if sel == targetTab {
 		return true
@@ -123,7 +135,7 @@ func (scp *ScpDesc) dockTab(tab *container.TabItem) {
 	}
 	// Global ordered list of all possible tabs
 	allTabs := []*container.TabItem{
-		scp.ftTab, scp.fvTab, scp.dftTab, scp.ffTab, scp.rlcTab, scp.digPortTab, scp.genTab, scp.extgenTab, scp.digGenTab, scp.vchTab, scp.decodeTab, scp.filterTab, scp.corrTab, scp.multiTab,
+		scp.ftTab, scp.fvTab, scp.dftTab, scp.ffTab, scp.nyquistTab, scp.rlcTab, scp.digPortTab, scp.genTab, scp.extgenTab, scp.digGenTab, scp.vchTab, scp.decodeTab, scp.filterTab, scp.corrTab, scp.multiTab,
 	}
 
 	var newItems []*container.TabItem

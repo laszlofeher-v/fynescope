@@ -88,9 +88,29 @@ type (
 		isDft      bool
 		isFv       bool
 		isFf       bool
+		isNyquist  bool
 		isTimeZoom bool
 	}
 )
+
+func (scr *screenRaster) fullScreenImage() rasterImage {
+	if scr.isDft {
+		return scr.scp.dftScopeFullScreen
+	}
+	if scr.isFv {
+		return scr.scp.fvScopeFullScreen
+	}
+	if scr.isFf {
+		return scr.scp.ffScopeFullScreen
+	}
+	if scr.isNyquist {
+		return scr.scp.nyquistScopeFullScreen
+	}
+	if scr.isTimeZoom {
+		return scr.scp.timeZoomScopeFullScreen
+	}
+	return scr.scp.ftScopeFullScreen
+}
 
 func (scr *screenRaster) Drawers() []drawer {
 	if scr.isDft {
@@ -101,6 +121,9 @@ func (scr *screenRaster) Drawers() []drawer {
 	}
 	if scr.isFf {
 		return scr.scp.ffDrawers
+	}
+	if scr.isNyquist {
+		return scr.scp.nyquistDrawers
 	}
 	if scr.isTimeZoom {
 		return scr.scp.timeZoomDrawers
@@ -182,7 +205,7 @@ func (raster *screenRaster) LeftMouseDown(event *desktop.MouseEvent) {
 	y := int(math.Round(float64(event.Position.Y)))
 	p := image.Point{X: x, Y: y}
 
-	if !raster.isFv && !raster.isFf {
+	if !raster.isFv && !raster.isFf && !raster.isNyquist {
 		for channelIndex := range raster.scp.channelViewers {
 			channelViewer := &raster.scp.channelViewers[channelIndex]
 			if raster.isDft {
@@ -407,9 +430,11 @@ func (raster *screenRaster) Scrolled(event *fyne.ScrollEvent) {
 
 	// Adjust for scale to keep movement proportional to pixels
 	if raster.Size().Width > 0 {
-		scaleX := float32(raster.scp.dftScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		if !math.IsNaN(float64(scaleX)) && !math.IsInf(float64(scaleX), 0) {
-			dy *= scaleX
+		if img := raster.fullScreenImage(); img != nil {
+			scaleX := float32(img.Bounds().Dx()) / raster.Size().Width
+			if !math.IsNaN(float64(scaleX)) && !math.IsInf(float64(scaleX), 0) {
+				dy *= scaleX
+			}
 		}
 	}
 
@@ -452,21 +477,12 @@ func (raster *screenRaster) Dragged(event *fyne.DragEvent) {
 
 	// Adjust for scale to keep movement proportional to pixels
 	if raster.Size().Width > 0 {
-		var scaleX float32
-		if raster.isDft {
-			scaleX = float32(raster.scp.dftScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		} else if raster.isFv {
-			scaleX = float32(raster.scp.fvScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		} else if raster.isFf {
-			scaleX = float32(raster.scp.ffScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		} else if raster.isTimeZoom {
-			scaleX = float32(raster.scp.timeZoomScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		} else {
-			scaleX = float32(raster.scp.ftScopeFullScreen.Bounds().Dx()) / raster.Size().Width
-		}
-		if !math.IsNaN(float64(scaleX)) && !math.IsInf(float64(scaleX), 0) {
-			dx *= scaleX
-			dy *= scaleX
+		if img := raster.fullScreenImage(); img != nil {
+			scaleX := float32(img.Bounds().Dx()) / raster.Size().Width
+			if !math.IsNaN(float64(scaleX)) && !math.IsInf(float64(scaleX), 0) {
+				dx *= scaleX
+				dy *= scaleX
+			}
 		}
 	}
 
@@ -481,6 +497,12 @@ func (raster *screenRaster) Dragged(event *fyne.DragEvent) {
 
 func (scp *ScpDesc) newScreenRaster(generate func(w, h int) image.Image, window fyne.Window, isDft, isFv, isFf, isTimeZoom bool) (scr *screenRaster) {
 	scr = &screenRaster{raster: canvas.NewRaster(generate), Window: window, scp: scp, isDft: isDft, isFv: isFv, isFf: isFf, isTimeZoom: isTimeZoom}
+	scr.ExtendBaseWidget(scr)
+	return scr
+}
+
+func (scp *ScpDesc) newNyquistScreenRaster(generate func(w, h int) image.Image, window fyne.Window) (scr *screenRaster) {
+	scr = &screenRaster{raster: canvas.NewRaster(generate), Window: window, scp: scp, isNyquist: true}
 	scr.ExtendBaseWidget(scr)
 	return scr
 }

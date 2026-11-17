@@ -56,6 +56,7 @@ type (
 		fvNameLabel              *canvas.Text
 		dftNameLabel             *canvas.Text
 		ffNameLabel              *canvas.Text
+		nyquistNameLabel         *canvas.Text
 		rlcNameLabel             *canvas.Text
 		demoGenNameLabel         *canvas.Text
 		filterWarning            *canvas.Text
@@ -321,6 +322,14 @@ func (scp *ScpDesc) refreshFilterWarning(chIndex genericps.ChannelId) {
 				cv.ffNameLabel.Text = textBase
 			}
 			cv.ffNameLabel.Refresh()
+		}
+		if cv.nyquistNameLabel != nil {
+			if filtered {
+				cv.nyquistNameLabel.Text = warnText
+			} else {
+				cv.nyquistNameLabel.Text = textBase
+			}
+			cv.nyquistNameLabel.Refresh()
 		}
 		if cv.rlcNameLabel != nil {
 			if filtered {
@@ -857,6 +866,11 @@ func (scp *ScpDesc) SetChannelColors(col color.Color,
 		channelViewer.ffNameLabel.Color =
 			cfg.Col[scp.Settings.ChannelColorIndex]
 		channelViewer.ffNameLabel.Refresh()
+	}
+	if channelViewer.nyquistNameLabel != nil {
+		channelViewer.nyquistNameLabel.Color =
+			cfg.Col[scp.Settings.ChannelColorIndex]
+		channelViewer.nyquistNameLabel.Refresh()
 	}
 	if channelViewer.rlcNameLabel != nil {
 		channelViewer.rlcNameLabel.Color =
