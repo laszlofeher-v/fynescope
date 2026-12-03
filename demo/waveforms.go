@@ -169,13 +169,13 @@ func squareWave(t float64, freq float64) float64 {
 	dt := rfp * 2 * math.Pi
 	switch {
 	case x < dt:
-		return 1.0 - 2.0*(x/dt)
+		return -1.0 + 2.0*(x/dt)
 	case x < math.Pi:
-		return -1.0
-	case x < math.Pi+dt:
-		return -1.0 + 2.0*((x-math.Pi)/dt)
-	default:
 		return 1.0
+	case x < math.Pi+dt:
+		return 1.0 - 2.0*((x-math.Pi)/dt)
+	default:
+		return -1.0
 	}
 }
 
