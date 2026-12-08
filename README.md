@@ -96,6 +96,32 @@ fynescope depends on Go, the Fyne toolkit and the PicoScope SDK. It should be po
 
 - **Demo mode** (`-tags=demo`) needs only Go and Fyne, so it can run anywhere Fyne runs, without the PicoScope SDK.
 - **Remote GUI client** needs only Go and Fyne, so a machine without PicoScope drivers can still display a scope connected elsewhere on the network.
+- **Android client (`Fynescope.apk`)** – a landscape mobile client in [`android_client/`](android_client/README.md) with vertically scrollable control tabs that connects over Wi-Fi/TCP to a headless `fynescope-server`.
+
+### Installing `Fynescope.apk` on Android
+
+1. **Build, align, and sign the APK** (from `android_client/`, targeting 64-bit ARM devices):
+   ```bash
+   cd android_client
+   ANDROID_HOME=$HOME/Android/Sdk ANDROID_NDK_HOME=$HOME/android-ndk-r25c \
+     fyne package -os android/arm64 -app-id com.github.laszlofeher.fynescope.android -icon ../Icon.png
+
+   $HOME/Android/Sdk/build-tools/34.0.0/zipalign -f -p 4 Fynescope.apk Fynescope-aligned.apk
+   $HOME/Android/Sdk/build-tools/34.0.0/apksigner sign \
+     --ks ~/.android/debug.keystore --ks-pass pass:android \
+     --out Fynescope.apk Fynescope-aligned.apk
+   rm -f Fynescope-aligned.apk Fynescope.apk.idsig
+   ```
+2. **Install onto your Android device**:
+   - **Via `adb`** (with USB or Wireless debugging enabled):
+     ```bash
+     adb install -r android_client/Fynescope.apk
+     ```
+   - **Or by sideloading**: save `Fynescope.apk` to the device's local **`Downloads`** folder first (avoid launching directly from Google Drive or remote providers), open it in the system **Files** app, allow **Install unknown apps** if prompted, and tap **Install** (if Play Protect prompts or stalls scanning the debug-signed APK, choose **More details → Install anyway** or temporarily disable **Scan apps with Play Protect** in Play Store settings).
+3. **Connect to `fynescope-server`**:
+   - Start the headless server on the host machine (e.g. `./fynescope-server -port 9876` or `./fynescope-server -demo -port 9876`).
+   - Open **Fynescope** on Android, enter `<server-lan-ip>:9876` (or select `10.0.2.2:9876` in the Android Emulator), and tap **Connect to Server**.
+   - See [`android_client/README.md`](android_client/README.md) for full details.
 
 ---
 

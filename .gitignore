@@ -45,3 +45,5 @@ fyne-cross/dist/linux-arm64/fynescope.tar.xz
 Icon.png
 fynescope-remote
 fynescope-server
+android_client/Fynescope.apk
+android_client/FyneApp.toml
