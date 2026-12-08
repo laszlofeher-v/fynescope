@@ -887,6 +887,9 @@ func (scp *ScpDesc) SetChannelColors(col color.Color,
 			d.SetOncolor(cfg.Col[scp.Settings.ChannelColorIndex])
 		}
 	}
+	if scp.Settings != nil && int(chIndex) == scp.Settings.Ff.ReferenceChannel {
+		scp.updateFreqSweepDispColors()
+	}
 	scp.SaveSettings()
 }
 

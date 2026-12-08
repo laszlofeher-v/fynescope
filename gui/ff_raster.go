@@ -573,6 +573,40 @@ func (ff *ffViewer) draw() {
 // drawDashedLine draws a dashed segment between two coordinates on the target image.
 // This is primarily used for phase plots to visually distinguish them from amplitude plots.
 func drawDashedLine(img draw.Image, x0, y0, x1, y1 float32, c color.Color) {
+	if img == nil {
+		return
+	}
+	bounds := img.Bounds()
+	if bounds.Empty() {
+		return
+	}
+	if math.IsNaN(float64(x0)) || math.IsNaN(float64(y0)) || math.IsNaN(float64(x1)) || math.IsNaN(float64(y1)) {
+		return
+	}
+	if math.IsInf(float64(x0), 0) || math.IsInf(float64(y0), 0) || math.IsInf(float64(x1), 0) || math.IsInf(float64(y1), 0) {
+		return
+	}
+	const maxCoord = 1e8
+	const minCoord = -1e8
+	clampF := func(v float32) float64 {
+		if v > maxCoord {
+			return maxCoord
+		}
+		if v < minCoord {
+			return minCoord
+		}
+		return float64(v)
+	}
+	ix0 := int(math.Round(clampF(x0)))
+	iy0 := int(math.Round(clampF(y0)))
+	ix1 := int(math.Round(clampF(x1)))
+	iy1 := int(math.Round(clampF(y1)))
+	if !clipLine(bounds, &ix0, &iy0, &ix1, &iy1) {
+		return
+	}
+
+	x0, y0 = float32(ix0), float32(iy0)
+	x1, y1 = float32(ix1), float32(iy1)
 	dx := x1 - x0
 	dy := y1 - y0
 	dist := float32(math.Hypot(float64(dx), float64(dy)))

@@ -64,6 +64,7 @@ func (scp *ScpDesc) newNyquistPanel(panel *fyne.Container) {
 	scp.nyquistCurrentFreqDisp = ctrl.currentFreq
 	scp.nyquistStepFreqDisp = ctrl.stepFreq
 	scp.nyquistDeltaTDisp = ctrl.deltaT
+	scp.nyquistCyclesDisp = ctrl.cycles
 	scp.nyquistLogXCheck = ctrl.logX
 	scp.nyquistGenOnCheck = ctrl.genOn
 	scp.nyquistAmpDisp = ctrl.amp

@@ -50,6 +50,29 @@ func newNyquistViewport(bounds image.Rectangle, centerRe, centerIm, halfSpan flo
 	}
 }
 
+func newNyquistViewportFromSpans(bounds image.Rectangle, centerRe, centerIm, spanRe, spanIm float64) nyquistViewport {
+	if spanRe <= 1e-12 || math.IsNaN(spanRe) || math.IsInf(spanRe, 0) {
+		spanRe = 1.0
+	}
+	if spanIm <= 1e-12 || math.IsNaN(spanIm) || math.IsInf(spanIm, 0) {
+		spanIm = 1.0
+	}
+	w := math.Max(1.0, float64(bounds.Dx()-1))
+	h := math.Max(1.0, float64(bounds.Dy()-1))
+	pxPerUnit := math.Min(w/spanRe, h/spanIm)
+	if pxPerUnit <= 0 || math.IsNaN(pxPerUnit) || math.IsInf(pxPerUnit, 0) {
+		pxPerUnit = 1.0
+	}
+	side := math.Min(w, h)
+	return nyquistViewport{
+		bounds:    bounds,
+		centerRe:  centerRe,
+		centerIm:  centerIm,
+		halfSpan:  side / (2.0 * pxPerUnit),
+		pxPerUnit: pxPerUnit,
+	}
+}
+
 func (vp nyquistViewport) toPixel(re, im float64) (float32, float32) {
 	midX := float64(vp.bounds.Min.X) + float64(vp.bounds.Dx()-1)/2.0
 	midY := float64(vp.bounds.Min.Y) + float64(vp.bounds.Dy()-1)/2.0
@@ -265,8 +288,8 @@ func niceNyquistStep(fullSpan float64, targetDivs int) float64 {
 	}
 }
 
-func formatNyquistAxisVal(v float64, unitMode string) string {
-	if math.Abs(v) < 1e-9 {
+func formatNyquistAxisVal(v, step float64, unitMode string) string {
+	if math.Abs(v) < 1e-12 || math.Abs(v) < 1e-6*step {
 		return "0"
 	}
 	if unitMode == settings.NyquistModeVoltage {
@@ -276,21 +299,25 @@ func formatNyquistAxisVal(v float64, unitMode string) string {
 			if math.Abs(val-math.Round(val)) < 1e-3 {
 				return fmt.Sprintf("%.0fV", val)
 			}
-			return fmt.Sprintf("%.2gV", val)
+			return fmt.Sprintf("%.3gV", val)
 		}
 		if absV >= 1.0 {
 			return fmt.Sprintf("%.3gmV", v)
 		}
-		return fmt.Sprintf("%.2gmV", v)
+		return fmt.Sprintf("%.3gmV", v)
 	}
 	absV := math.Abs(v)
-	if absV >= 1000 || absV < 1e-3 {
-		return fmt.Sprintf("%.2g", v)
+	if absV >= 1000 || (absV > 0 && absV < 1e-4) {
+		return fmt.Sprintf("%.3g", v)
 	}
-	s := strconv.FormatFloat(v, 'f', 4, 64)
-	if dot := math.Abs(v - math.Round(v)); dot < 1e-6 {
+	if math.Abs(v-math.Round(v)) < 1e-9 {
 		return strconv.FormatFloat(math.Round(v), 'f', 0, 64)
 	}
+	dec := decimalsForStep(step)
+	if dec < 1 {
+		dec = 1
+	}
+	s := strconv.FormatFloat(v, 'f', dec, 64)
 	for len(s) > 1 && s[len(s)-1] == '0' {
 		s = s[:len(s)-1]
 	}
@@ -379,6 +406,9 @@ func (nv *nyquistViewer) collectSeries() ([]nyquistChannelSeries, int, string) {
 	series := make([]nyquistChannelSeries, 0, totalChannels)
 
 	for chIdx := 0; chIdx < totalChannels; chIdx++ {
+		if unitMode == settings.NyquistModeRatio && chIdx == refCh {
+			continue
+		}
 		var enabled bool
 		var col color.NRGBA
 		var chName string
@@ -465,50 +495,51 @@ func (nv *nyquistViewer) activeViewport(bounds image.Rectangle, series []nyquist
 		return newNyquistViewport(bounds, 0, 0, nv.scp.nyquistBaseHalfSpan())
 	}
 
-	// Always include origin (0, 0) for clear phase/origin framing.
-	if 0 < minRe {
-		minRe = 0
-	}
-	if 0 > maxRe {
-		maxRe = 0
-	}
-	if 0 < minIm {
-		minIm = 0
-	}
-	if 0 > maxIm {
-		maxIm = 0
-	}
-
-	// In Ratio mode, keep (-1, 0) visible when signal magnitude is within an order of unity.
-	if unitMode == settings.NyquistModeRatio && ns.ShowUnitCircle && maxMag >= 0.2 {
-		if -1.0 < minRe {
-			minRe = -1.0
+	// Include origin (0, 0) unless all data lies in a narrowband arc far from the origin.
+	rawSpan := math.Max(maxRe-minRe, maxIm-minIm)
+	distRe := math.Max(0, math.Max(minRe, -maxRe))
+	distIm := math.Max(0, math.Max(minIm, -maxIm))
+	distToOrigin := math.Hypot(distRe, distIm)
+	if rawSpan < 1e-6 || distToOrigin <= 3.0*rawSpan {
+		if 0 < minRe {
+			minRe = 0
 		}
-		if 1.0 > maxRe {
-			maxRe = 1.0
+		if 0 > maxRe {
+			maxRe = 0
 		}
-		if -1.0 < minIm {
-			minIm = -1.0
+		if 0 < minIm {
+			minIm = 0
 		}
-		if 1.0 > maxIm {
-			maxIm = 1.0
+		if 0 > maxIm {
+			maxIm = 0
 		}
 	}
 
 	spanRe := maxRe - minRe
 	spanIm := maxIm - minIm
-	span := math.Max(spanRe, spanIm)
-	if span < 1e-6 {
+	maxSpan := math.Max(spanRe, spanIm)
+	if maxSpan < 1e-6 {
 		if unitMode == settings.NyquistModeVoltage {
-			span = math.Max(maxMag*2.2, 10.0)
+			maxSpan = math.Max(maxMag*0.5, 10.0)
 		} else {
-			span = math.Max(maxMag*2.2, 1.0)
+			maxSpan = math.Max(maxMag*0.5, 0.2)
+		}
+		spanRe = maxSpan
+		spanIm = maxSpan
+	} else {
+		minAxisSpan := maxSpan * 0.1
+		if spanRe < minAxisSpan {
+			spanRe = minAxisSpan
+		}
+		if spanIm < minAxisSpan {
+			spanIm = minAxisSpan
 		}
 	}
-	halfSpan := (span / 2.0) * 1.18
+	spanRe *= 1.18
+	spanIm *= 1.18
 	centerRe := (minRe + maxRe) / 2.0
 	centerIm := (minIm + maxIm) / 2.0
-	return newNyquistViewport(bounds, centerRe, centerIm, halfSpan)
+	return newNyquistViewportFromSpans(bounds, centerRe, centerIm, spanRe, spanIm)
 }
 
 func (nv *nyquistViewer) materializeManualViewport(bounds image.Rectangle) {
@@ -518,12 +549,21 @@ func (nv *nyquistViewer) materializeManualViewport(bounds image.Rectangle) {
 	}
 	series, _, unitMode := nv.collectSeries()
 	vp := nv.activeViewport(bounds, series, unitMode)
-	base := nv.scp.nyquistBaseHalfSpan()
-	ns.AutoScale = false
+	w := math.Max(1.0, float64(bounds.Dx()-1))
+	h := math.Max(1.0, float64(bounds.Dy()-1))
+	side := math.Min(w, h)
+	if vp.pxPerUnit > 0 {
+		effectiveHalfSpan := side / (2.0 * vp.pxPerUnit)
+		ns.Zoom = nv.scp.nyquistBaseHalfSpan() / effectiveHalfSpan
+	}
 	ns.PanRe = vp.centerRe
 	ns.PanIm = vp.centerIm
-	ns.Zoom = base / vp.halfSpan
+	ns.AutoScale = false
 	nv.scp.syncNyquistViewControls()
+}
+
+func (nv *nyquistViewer) isLightTheme() bool {
+	return nv.scp != nil && nv.scp.Settings != nil && nv.scp.Settings.Theme == settings.LightTheme
 }
 
 func (nv *nyquistViewer) draw() {
@@ -537,7 +577,7 @@ func (nv *nyquistViewer) draw() {
 
 	nv.axisBounds = make(map[int]image.Rectangle)
 	nv.axisBounds[0] = image.Rect(bounds.Min.X, bounds.Max.Y, bounds.Max.X, bounds.Max.Y+45)
-	nv.axisBounds[1] = image.Rect(bounds.Min.X-80, bounds.Min.Y, bounds.Min.X, bounds.Max.Y)
+	nv.axisBounds[1] = image.Rect(0, bounds.Min.Y, bounds.Min.X, bounds.Max.Y)
 
 	series, _, unitMode := nv.collectSeries()
 	vp := nv.activeViewport(bounds, series, unitMode)
@@ -558,15 +598,27 @@ func (nv *nyquistViewer) draw() {
 func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectangle, unitMode string) {
 	fullImg := nv.scp.nyquistScopeFullScreen
 	sigImg := nv.scp.nyquistScopeSignalScreen
-	gridCol := color.NRGBA{48, 48, 48, 255}
-	axisCol := color.NRGBA{110, 110, 120, 255}
-	borderCol := color.NRGBA{85, 85, 95, 255}
-	labelCol := color.NRGBA{200, 200, 200, 255}
+	gridCol := nv.scp.theme.Color(ColorNameDivision, 0)
+	axisCol := color.NRGBA{85, 115, 85, 255}
+	borderCol := color.NRGBA{55, 75, 55, 255}
+	if nv.isLightTheme() {
+		axisCol = color.NRGBA{135, 165, 135, 255}
+		borderCol = color.NRGBA{165, 185, 165, 255}
+	}
+	labelCol := nv.scp.theme.Color(theme.ColorNameForeground, 0)
 
 	reMin, imMax := vp.toComplex(float64(bounds.Min.X), float64(bounds.Min.Y))
 	reMax, imMin := vp.toComplex(float64(bounds.Max.X-1), float64(bounds.Max.Y-1))
 
-	step := niceNyquistStep(reMax-reMin, 6)
+	targetDivs := int(math.Max(4, math.Min(12, math.Round(float64(bounds.Dx())/100.0))))
+	step := niceNyquistStep(reMax-reMin, targetDivs)
+	if (reMax-reMin)/step > 200 || (imMax-imMin)/step > 200 {
+		maxVisibleSpan := math.Max(reMax-reMin, imMax-imMin)
+		step = niceNyquistStep(maxVisibleSpan, targetDivs)
+		if maxVisibleSpan/step > 200 {
+			step = maxVisibleSpan / 20.0
+		}
+	}
 
 	// Vertical grid lines & X (Re) labels
 	startK := int(math.Ceil(reMin / step))
@@ -589,12 +641,12 @@ func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectan
 			}
 		}
 
-		lbl := formatNyquistAxisVal(re, unitMode)
-		left, _, right, _ := nv.scp.boundString(lbl, 16)
+		lbl := formatNyquistAxisVal(re, step, unitMode)
+		left, _, right, _ := nv.scp.boundString(lbl)
 		lblW := float64(right - left)
 		drawX := float64(ix) - lblW/2.0
 		if drawX >= lastLabelRight+8.0 && drawX >= float64(bounds.Min.X)-20 && drawX+lblW <= float64(bounds.Max.X)+20 {
-			nv.scp.addLabel(fullImg, int(math.Round(drawX)), bounds.Max.Y+20, lbl, labelCol, 16)
+			nv.scp.addLabel(fullImg, int(math.Round(drawX)), bounds.Max.Y+20, lbl, labelCol)
 			lastLabelRight = drawX + lblW
 		}
 	}
@@ -620,8 +672,8 @@ func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectan
 			}
 		}
 
-		lbl := formatNyquistAxisVal(im, unitMode)
-		left, top, right, bottom := nv.scp.boundString(lbl, 16)
+		lbl := formatNyquistAxisVal(im, step, unitMode)
+		left, top, right, bottom := nv.scp.boundString(lbl)
 		lblW := int(right - left)
 		lblH := float64(bottom - top)
 		drawY := float64(iy) + lblH/2.0 - 2.0
@@ -630,7 +682,7 @@ func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectan
 			if lx < 2 {
 				lx = 2
 			}
-			nv.scp.addLabel(fullImg, lx, int(math.Round(drawY)), lbl, labelCol, 16)
+			nv.scp.addLabel(fullImg, lx, int(math.Round(drawY)), lbl, labelCol)
 			lastLabelY = drawY
 		}
 	}
@@ -642,8 +694,13 @@ func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectan
 		reTitle = "Re(V)"
 		imTitle = "Im(V)"
 	}
-	nv.scp.addLabel(fullImg, bounds.Max.X+6, bounds.Max.Y+20, reTitle, labelCol, 16)
-	nv.scp.addLabel(fullImg, bounds.Min.X+6, bounds.Min.Y+18, imTitle, labelCol, 16)
+	reL, _, reR, _ := nv.scp.boundString(reTitle)
+	reTitleX := bounds.Max.X + 6
+	if reTitleX+int(reR-reL) > fullImg.Bounds().Max.X-2 {
+		reTitleX = fullImg.Bounds().Max.X - int(reR-reL) - 2
+	}
+	nv.scp.addLabel(fullImg, reTitleX, bounds.Max.Y+20, reTitle, labelCol)
+	nv.scp.addLabel(fullImg, bounds.Min.X, bounds.Min.Y-6, imTitle, labelCol)
 
 	// Draw border around signal screen
 	for x := bounds.Min.X; x < bounds.Max.X; x++ {
@@ -658,8 +715,12 @@ func (nv *nyquistViewer) drawGridAndAxes(vp nyquistViewport, bounds image.Rectan
 
 func (nv *nyquistViewer) drawUnitCircleAndCriticalPoint(vp nyquistViewport, bounds image.Rectangle) {
 	sigImg := nv.scp.nyquistScopeSignalScreen
-	circleCol := color.NRGBA{85, 115, 140, 255}
+	circleCol := color.NRGBA{85, 125, 155, 255}
 	critCol := color.NRGBA{255, 90, 90, 255}
+	if nv.isLightTheme() {
+		circleCol = color.NRGBA{70, 115, 165, 255}
+		critCol = color.NRGBA{205, 35, 35, 255}
+	}
 
 	const segments = 240
 	var prevX, prevY float32
@@ -728,19 +789,35 @@ func drawFilledMarker(img draw.Image, bounds image.Rectangle, cx, cy float32, ra
 	}
 }
 
-func dimmedNyquistColor(col color.NRGBA) color.NRGBA {
-	r, g, b, a := col.RGBA()
+func dimmedNyquistColor(col color.NRGBA, bg color.Color) color.NRGBA {
+	bgN := color.NRGBAModel.Convert(bg).(color.NRGBA)
+	const w = 0.45
 	return color.NRGBA{
-		R: uint8(r >> 9),
-		G: uint8(g >> 9),
-		B: uint8(b >> 9),
-		A: uint8(a >> 8),
+		R: uint8(math.Round(float64(col.R)*w + float64(bgN.R)*(1.0-w))),
+		G: uint8(math.Round(float64(col.G)*w + float64(bgN.G)*(1.0-w))),
+		B: uint8(math.Round(float64(col.B)*w + float64(bgN.B)*(1.0-w))),
+		A: col.A,
 	}
+}
+
+func segmentIntersectsRect(bounds image.Rectangle, x0, y0, x1, y1 float32) bool {
+	if math.IsNaN(float64(x0)) || math.IsNaN(float64(y0)) || math.IsNaN(float64(x1)) || math.IsNaN(float64(y1)) {
+		return false
+	}
+	if math.IsInf(float64(x0), 0) || math.IsInf(float64(y0), 0) || math.IsInf(float64(x1), 0) || math.IsInf(float64(y1), 0) {
+		return false
+	}
+	ix0 := int(math.Round(float64(x0)))
+	iy0 := int(math.Round(float64(y0)))
+	ix1 := int(math.Round(float64(x1)))
+	iy1 := int(math.Round(float64(y1)))
+	return clipLine(bounds, &ix0, &iy0, &ix1, &iy1)
 }
 
 func (nv *nyquistViewer) drawSeries(vp nyquistViewport, bounds image.Rectangle, series []nyquistChannelSeries) {
 	sigImg := nv.scp.nyquistScopeSignalScreen
 	ns := &nv.scp.Settings.Nyquist
+	bgCol := nv.scp.theme.Color(ColorNameSignalBackground, 0)
 
 	var placedLabels []image.Rectangle
 
@@ -751,7 +828,7 @@ func (nv *nyquistViewer) drawSeries(vp nyquistViewport, bounds image.Rectangle, 
 
 		// Optional conjugate mirror (-omega) drawn first underneath primary curve
 		if ns.ShowNegFreqMirror {
-			dimCol := dimmedNyquistColor(s.col)
+			dimCol := dimmedNyquistColor(s.col, bgCol)
 			var prevX, prevY float32
 			for i, pt := range s.pts {
 				x, y := vp.toPixel(pt.re, -pt.im)
@@ -771,7 +848,7 @@ func (nv *nyquistViewer) drawSeries(vp nyquistViewport, bounds image.Rectangle, 
 			x, y := vp.toPixel(pt.re, pt.im)
 			if i > 0 {
 				_ = drawLine(sigImg, prevX, prevY, x, y, s.col)
-				if ns.ShowFreqMarkers {
+				if ns.ShowFreqMarkers && segmentIntersectsRect(bounds, prevX, prevY, x, y) {
 					arrowAccum += math.Hypot(float64(x-prevX), float64(y-prevY))
 					if arrowAccum >= 55.0 {
 						drawNyquistArrowhead(sigImg, prevX, prevY, x, y, s.col)
@@ -903,7 +980,21 @@ func (nv *nyquistViewer) drawMarginsSummary(vp nyquistViewport, bounds image.Rec
 	boxY := bounds.Min.Y + 6
 	rect := image.Rect(boxX, boxY, boxX+boxW, boxY+boxH).Intersect(bounds)
 	if !rect.Empty() {
-		draw.Draw(sigImg, rect, &image.Uniform{color.RGBA{20, 20, 20, 200}}, image.Point{}, draw.Over)
+		boxBg := color.RGBA{20, 20, 20, 210}
+		boxBorder := color.RGBA{220, 220, 220, 180}
+		if nv.isLightTheme() {
+			boxBg = color.RGBA{248, 248, 248, 235}
+			boxBorder = color.RGBA{70, 70, 70, 200}
+		}
+		draw.Draw(sigImg, rect, &image.Uniform{boxBg}, image.Point{}, draw.Over)
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			sigImg.Set(x, rect.Min.Y, boxBorder)
+			sigImg.Set(x, rect.Max.Y-1, boxBorder)
+		}
+		for y := rect.Min.Y; y < rect.Max.Y; y++ {
+			sigImg.Set(rect.Min.X, y, boxBorder)
+			sigImg.Set(rect.Max.X-1, y, boxBorder)
+		}
 	}
 	y := boxY + 18
 	for _, line := range lines {
@@ -930,8 +1021,24 @@ func findNearestNyquistPoint(pts []nyquistPoint, targetRe, targetIm float64) (ny
 
 func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangle, series []nyquistChannelSeries, unitMode string) {
 	fullImg := nv.scp.nyquistScopeFullScreen
+	sigImg := nv.scp.nyquistScopeSignalScreen
+	isLight := nv.isLightTheme()
+	crosscol := color.RGBA{180, 180, 180, 180}
+	refcol := color.RGBA{255, 255, 0, 180}
+	primaryTextCol := color.Color(color.White)
+	deltaCol := color.RGBA{255, 255, 0, 255}
+	boxBg := color.RGBA{20, 20, 20, 225}
+	boxBorder := color.RGBA{220, 220, 220, 255}
+	if isLight {
+		crosscol = color.RGBA{80, 80, 80, 180}
+		refcol = color.RGBA{185, 120, 0, 200}
+		primaryTextCol = color.Black
+		deltaCol = color.RGBA{165, 105, 0, 255}
+		boxBg = color.RGBA{248, 248, 248, 235}
+		boxBorder = color.RGBA{70, 70, 70, 255}
+	}
+
 	if nv.showInspector {
-		crosscol := color.RGBA{180, 180, 180, 180}
 		mx := int(nv.mouseX)
 		my := int(nv.mouseY)
 		for i := bounds.Min.X; i < bounds.Max.X; i++ {
@@ -942,7 +1049,6 @@ func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangl
 		}
 	}
 	if nv.refActive {
-		refcol := color.RGBA{255, 255, 0, 180}
 		rx := int(nv.refX)
 		ry := int(nv.refY)
 		for i := bounds.Min.X; i < bounds.Max.X; i++ {
@@ -967,7 +1073,7 @@ func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangl
 	var lines []infoLine
 	lines = append(lines, infoLine{
 		text: fmt.Sprintf("Cur: %+.3g %+.3gj  (|%.3g| ∠%+.1f°)", curRe, curIm, curMag, curAng),
-		col:  color.White,
+		col:  primaryTextCol,
 	})
 
 	if nv.refActive {
@@ -978,7 +1084,7 @@ func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangl
 		dAng := wrapPhaseDeg(curAng - math.Atan2(refIm, refRe)*180.0/math.Pi)
 		lines = append(lines, infoLine{
 			text: fmt.Sprintf("Δ: %+.3g %+.3gj  (|Δ|=%.3g ∠%+.1f°)", dRe, dIm, dMag, dAng),
-			col:  color.RGBA{255, 255, 0, 255},
+			col:  deltaCol,
 		})
 	}
 
@@ -986,6 +1092,10 @@ func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangl
 		pt, ok := findNearestNyquistPoint(s.pts, curRe, curIm)
 		if !ok {
 			continue
+		}
+		if sigImg != nil {
+			snapPx, snapPy := vp.toPixel(pt.re, pt.im)
+			drawCircle(sigImg, snapPx, snapPy, 5, s.col)
 		}
 		extra := ""
 		if unitMode == settings.NyquistModeRatio && pt.mag > 1e-10 {
@@ -1024,14 +1134,14 @@ func (nv *nyquistViewer) drawInspector(vp nyquistViewport, bounds image.Rectangl
 	}
 
 	rect := image.Rect(xBox, yBox, xBox+boxW, yBox+boxH)
-	draw.Draw(fullImg, rect, &image.Uniform{color.RGBA{20, 20, 20, 225}}, image.Point{}, draw.Over)
+	draw.Draw(fullImg, rect, &image.Uniform{boxBg}, image.Point{}, draw.Over)
 	for i := 0; i < boxW; i++ {
-		fullImg.Set(xBox+i, yBox, color.White)
-		fullImg.Set(xBox+i, yBox+boxH-1, color.White)
+		fullImg.Set(xBox+i, yBox, boxBorder)
+		fullImg.Set(xBox+i, yBox+boxH-1, boxBorder)
 	}
 	for i := 0; i < boxH; i++ {
-		fullImg.Set(xBox, yBox+i, color.White)
-		fullImg.Set(xBox+boxW-1, yBox+i, color.White)
+		fullImg.Set(xBox, yBox+i, boxBorder)
+		fullImg.Set(xBox+boxW-1, yBox+i, boxBorder)
 	}
 	for i, l := range lines {
 		nv.scp.addLabel(fullImg, xBox+8, yBox+10+i*lineHeight+15, l.text, l.col)
@@ -1297,38 +1407,37 @@ func (scp *ScpDesc) nyquistRasterGenerator(wInt int, hInt int) image.Image {
 	}
 
 	ip := scp.nyquistScopeFullScreen.(*image.RGBA)
-	bgCol := scp.theme.Color(theme.ColorNameBackground, 0)
+	bgCol := scp.theme.Color(ColorNameSignalBackground, 0)
 	draw.Draw(ip, ip.Bounds(), &image.Uniform{bgCol}, image.Point{}, draw.Src)
 
 	const (
-		leftMargin   = 85.0
-		rightMargin  = 65.0
-		topMargin    = 20.0
-		bottomMargin = 55.0
+		leftMargin   = 78.0
+		rightMargin  = 48.0
+		topMargin    = 24.0
+		bottomMargin = 46.0
 	)
 	w := float64(wInt)
 	h := float64(hInt)
-	wSigMax := w - leftMargin - rightMargin
-	hSigMax := h - topMargin - bottomMargin
-	sigDim := math.Min(wSigMax, hSigMax)
-	if sigDim < 10 {
-		sigDim = 10
+	wSig := math.Max(10.0, w-leftMargin-rightMargin)
+	hSig := math.Max(10.0, h-topMargin-bottomMargin)
+	x0 := int(leftMargin)
+	y0 := int(topMargin)
+	if x0 >= wInt {
+		x0 = 0
 	}
-	xOffset := (wSigMax - sigDim) / 2.0
-	yOffset := (hSigMax - sigDim) / 2.0
-	if xOffset < 0 {
-		xOffset = 0
+	if y0 >= hInt {
+		y0 = 0
 	}
-	if yOffset < 0 {
-		yOffset = 0
+	x1 := int(math.Min(float64(wInt), float64(x0)+wSig))
+	y1 := int(math.Min(float64(hInt), float64(y0)+hSig))
+	if x1 <= x0 {
+		x1 = wInt
+	}
+	if y1 <= y0 {
+		y1 = hInt
 	}
 
-	scp.nyquistScopeSignalScreen = ip.SubImage(image.Rect(
-		int(leftMargin+xOffset),
-		int(topMargin+yOffset),
-		int(leftMargin+xOffset+sigDim),
-		int(topMargin+yOffset+sigDim),
-	)).(draw.RGBA64Image)
+	scp.nyquistScopeSignalScreen = ip.SubImage(image.Rect(x0, y0, x1, y1)).(draw.RGBA64Image)
 
 	if scp.nyquistViewer == nil {
 		scp.nyquistViewer = newNyquistViewer(scp.nyquistScopeFullScreen, image.Rect(0, 0, wInt, hInt), scp)

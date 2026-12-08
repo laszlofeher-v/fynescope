@@ -200,6 +200,7 @@ type (
 		ffMaxFreqDisp     *disp7.DigitArray
 		ffStepFreqDisp    *disp7.DigitArray
 		ffDeltaTDisp      *disp7.DigitArray
+		ffCyclesDisp      *disp7.DigitArray
 		ffAmpDisp         *disp7.DigitArray
 		ffOffsetDisp      *disp7.DigitArray
 
@@ -208,6 +209,7 @@ type (
 		nyquistMaxFreqDisp     *disp7.DigitArray
 		nyquistStepFreqDisp    *disp7.DigitArray
 		nyquistDeltaTDisp      *disp7.DigitArray
+		nyquistCyclesDisp      *disp7.DigitArray
 		nyquistAmpDisp         *disp7.DigitArray
 		nyquistOffsetDisp      *disp7.DigitArray
 		nyquistGenOnCheck      *widget.Check

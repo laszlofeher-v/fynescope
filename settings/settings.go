@@ -314,10 +314,10 @@ const (
 func DefaultNyquistSettings() NyquistSettings {
 	return NyquistSettings{
 		UnitMode:          NyquistModeRatio,
-		ShowUnitCircle:    true,
+		ShowUnitCircle:    false,
 		ShowNegFreqMirror: false,
-		ShowFreqMarkers:   true,
-		ShowMargins:       true,
+		ShowFreqMarkers:   false,
+		ShowMargins:       false,
 		AutoScale:         true,
 		Zoom:              1.0,
 		PanRe:             0,

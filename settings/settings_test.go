@@ -179,9 +179,10 @@ func TestLoad_DefaultsAndFallbacks(t *testing.T) {
 	assert.Equal(t, "None", loaded.Decode.Parity)
 	assert.GreaterOrEqual(t, len(loaded.DemoGenPanel), 4)
 	assert.Equal(t, NyquistModeRatio, loaded.Nyquist.UnitMode)
-	assert.True(t, loaded.Nyquist.ShowUnitCircle)
-	assert.True(t, loaded.Nyquist.ShowFreqMarkers)
-	assert.True(t, loaded.Nyquist.ShowMargins)
+	assert.False(t, loaded.Nyquist.ShowUnitCircle)
+	assert.False(t, loaded.Nyquist.ShowNegFreqMirror)
+	assert.False(t, loaded.Nyquist.ShowFreqMarkers)
+	assert.False(t, loaded.Nyquist.ShowMargins)
 	assert.True(t, loaded.Nyquist.AutoScale)
 	assert.Equal(t, 1.0, loaded.Nyquist.Zoom)
 }

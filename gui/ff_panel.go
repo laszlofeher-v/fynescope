@@ -135,19 +135,33 @@ func (scp *ScpDesc) syncFreqSweepWidgets() {
 		scp.nyquistAmpDisp, scp.nyquistOffsetDisp, scp.nyquistGenOnCheck, scp.nyquistLogXCheck, scp.nyquistUseExtGenCheck, scp.nyquistRefChecks)
 }
 
-func (scp *ScpDesc) selectReferenceChannel(idx int) {
-	scp.Settings.Ff.ReferenceChannel = idx
-	scp.syncFreqSweepWidgets()
-
+func (scp *ScpDesc) updateFreqSweepDispColors() {
+	if scp.Settings == nil || int(scp.channelCount) == 0 {
+		return
+	}
+	idx := scp.Settings.Ff.ReferenceChannel
+	if idx < 0 || idx >= int(scp.channelCount) {
+		idx = 0
+	}
 	refCol := scp.Settings.Channels[idx].Col[scp.Settings.ChannelColorIndex]
 	for _, d := range []*disp7.DigitArray{
 		scp.ffMinFreqDisp, scp.ffMaxFreqDisp, scp.ffCurrentFreqDisp,
+		scp.ffStepFreqDisp, scp.ffDeltaTDisp, scp.ffCyclesDisp,
+		scp.ffAmpDisp, scp.ffOffsetDisp,
 		scp.nyquistMinFreqDisp, scp.nyquistMaxFreqDisp, scp.nyquistCurrentFreqDisp,
+		scp.nyquistStepFreqDisp, scp.nyquistDeltaTDisp, scp.nyquistCyclesDisp,
+		scp.nyquistAmpDisp, scp.nyquistOffsetDisp,
 	} {
 		if d != nil {
 			d.SetOncolor(refCol)
 		}
 	}
+}
+
+func (scp *ScpDesc) selectReferenceChannel(idx int) {
+	scp.Settings.Ff.ReferenceChannel = idx
+	scp.syncFreqSweepWidgets()
+	scp.updateFreqSweepDispColors()
 
 	scp.ffFullRefresh = true
 	scp.nyquistFullRefresh = true
@@ -273,7 +287,7 @@ func (scp *ScpDesc) buildFreqSweepGenBox(isDemo bool) (box *fyne.Container, onCh
 
 	size := float32(0.8)
 	colIdx := scp.Settings.Ff.ReferenceChannel
-	if isDemo {
+	if colIdx < 0 || colIdx >= int(scp.channelCount) {
 		colIdx = 0
 	}
 	dispCol := scp.Settings.Channels[colIdx].Col[scp.Settings.ChannelColorIndex]
@@ -516,6 +530,7 @@ func (scp *ScpDesc) newFfPanel(panel *fyne.Container) {
 	scp.ffCurrentFreqDisp = ctrl.currentFreq
 	scp.ffStepFreqDisp = ctrl.stepFreq
 	scp.ffDeltaTDisp = ctrl.deltaT
+	scp.ffCyclesDisp = ctrl.cycles
 	scp.ffLogXCheck = ctrl.logX
 	scp.ffGenOnCheck = ctrl.genOn
 	scp.ffAmpDisp = ctrl.amp

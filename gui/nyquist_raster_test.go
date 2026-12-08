@@ -98,18 +98,28 @@ func TestNyquistRasterRenderAndInteraction(t *testing.T) {
 	assert.NotNil(t, img)
 	assert.NotNil(t, scp.nyquistScopeSignalScreen)
 
-	// Verify ChB trace pixels appear inside signal screen bounds
+	// In DarkTheme, outer margin must be opaque black (not transparent).
+	outerDark := color.RGBAModel.Convert(img.At(5, 5)).(color.RGBA)
+	assert.Equal(t, color.RGBA{0, 0, 0, 255}, outerDark)
+
+	// Verify ChB trace pixels appear inside signal screen bounds, and ChA (Ref) dot is excluded.
 	sigBounds := scp.nyquistScopeSignalScreen.Bounds()
+	refCol := scp.Settings.Channels[0].Col[scp.Settings.ChannelColorIndex]
 	chCol := scp.Settings.Channels[1].Col[scp.Settings.ChannelColorIndex]
+	foundRefPixels := 0
 	foundChPixels := 0
 	for y := sigBounds.Min.Y; y < sigBounds.Max.Y; y++ {
 		for x := sigBounds.Min.X; x < sigBounds.Max.X; x++ {
 			c := color.NRGBAModel.Convert(scp.nyquistScopeSignalScreen.At(x, y)).(color.NRGBA)
+			if c == refCol {
+				foundRefPixels++
+			}
 			if c == chCol {
 				foundChPixels++
 			}
 		}
 	}
+	assert.Equal(t, 0, foundRefPixels, "expected reference channel (ChA) to be excluded in Ratio mode")
 	assert.Greater(t, foundChPixels, 20, "expected Nyquist locus pixels for ChB on signal screen")
 
 	// Test cursor, zoom scroll, pan drag, inspector, and reset
@@ -131,12 +141,90 @@ func TestNyquistRasterRenderAndInteraction(t *testing.T) {
 	nv.mouseUp(desktop.RightMouseButton, 0, 450, 350)
 	assert.False(t, nv.showInspector)
 
+	// Switch to LightTheme and verify opaque white background, trace rendering, and inspector.
+	scp.theme = Theme(settings.LightTheme)
+	scp.Settings.Theme = settings.LightTheme
+	scp.Settings.ChannelColorIndex = settings.LightChannel
+	scp.resetNyquistView()
+	nv.mouseDown(desktop.RightMouseButton, 0, 450, 350)
+	imgLight := scp.nyquistRasterGenerator(900, 700)
+	assert.NotNil(t, imgLight)
+	outerLight := color.RGBAModel.Convert(imgLight.At(5, 5)).(color.RGBA)
+	assert.Equal(t, color.RGBA{255, 255, 255, 255}, outerLight)
+	chColLight := scp.Settings.Channels[1].Col[settings.LightChannel]
+	foundChLightPixels := 0
+	sigBoundsLight := scp.nyquistScopeSignalScreen.Bounds()
+	for y := sigBoundsLight.Min.Y; y < sigBoundsLight.Max.Y; y++ {
+		for x := sigBoundsLight.Min.X; x < sigBoundsLight.Max.X; x++ {
+			c := color.NRGBAModel.Convert(scp.nyquistScopeSignalScreen.At(x, y)).(color.NRGBA)
+			if c == chColLight {
+				foundChLightPixels++
+			}
+		}
+	}
+	assert.Greater(t, foundChLightPixels, 20, "expected Nyquist locus pixels for ChB in LightTheme")
+	nv.mouseUp(desktop.RightMouseButton, 0, 450, 350)
+
 	// Voltage mode render check
 	scp.Settings.Nyquist.UnitMode = settings.NyquistModeVoltage
 	scp.resetNyquistView()
 	imgVolt := scp.nyquistRasterGenerator(900, 700)
 	assert.NotNil(t, imgVolt)
 	assert.Equal(t, image.Rect(0, 0, 900, 700), imgVolt.Bounds())
+}
+
+func TestNyquistAutoScaleAndManualTransition(t *testing.T) {
+	app := test.NewApp()
+	defer app.Quit()
+
+	scp := &ScpDesc{
+		App:          app,
+		theme:        Theme(settings.DarkTheme),
+		Settings:     settings.NewDefaultSettings(),
+		channelCount: 2,
+		bodeBuffers:  make([][]bodePoint, 2),
+	}
+	scp.nyquistTab = container.NewTabItem(tabNames[nyquistTabIndex], container.NewVBox())
+	scp.controlTab = container.NewAppTabs(scp.nyquistTab)
+	scp.nyquistRaster = scp.newNyquistScreenRaster(scp.nyquistRasterGenerator, nil)
+	scp.Settings.Channels[0].Enabled = true
+	scp.Settings.Channels[1].Enabled = true
+	scp.nyquistRasterGenerator(900, 700)
+
+	nv := scp.nyquistViewer.(*nyquistViewer)
+	bounds := scp.nyquistScopeSignalScreen.Bounds()
+
+	// 1. Attenuated curve auto-scaling: ChA (Ref) at 1+0j must not widen viewport to [-1, 1].
+	scp.bodeBuffers[0] = []bodePoint{
+		{targetFreq: 1000, freq: 1000, amp: 1000, refAmp: 1000, re: 1, im: 0, count: 1},
+		{targetFreq: 5000, freq: 5000, amp: 1000, refAmp: 1000, re: 1, im: 0, count: 1},
+	}
+	scp.bodeBuffers[1] = []bodePoint{
+		{targetFreq: 1000, freq: 1000, amp: 150, refAmp: 1000, re: 0.025, im: -0.15, count: 1},
+		{targetFreq: 5000, freq: 5000, amp: 15, refAmp: 1000, re: 0.002, im: -0.015, count: 1},
+	}
+	series, _, unitMode := nv.collectSeries()
+	vpAtten := nv.activeViewport(bounds, series, unitMode)
+	assert.Greater(t, vpAtten.pxPerUnit, 1500.0, "expected attenuated curve to auto-scale tightly instead of [-1, 1]")
+
+	// 2. Narrowband curve far from origin: center around (~0.50, ~-0.50) without including (0, 0).
+	scp.bodeBuffers[1] = []bodePoint{
+		{targetFreq: 1000, freq: 1000, amp: 700, refAmp: 1000, re: 0.48, im: -0.51, count: 1},
+		{targetFreq: 1100, freq: 1100, amp: 700, refAmp: 1000, re: 0.52, im: -0.49, count: 1},
+	}
+	seriesNB, _, unitModeNB := nv.collectSeries()
+	vpNB := nv.activeViewport(bounds, seriesNB, unitModeNB)
+	assert.InDelta(t, 0.50, vpNB.centerRe, 0.03)
+	assert.InDelta(t, -0.50, vpNB.centerIm, 0.03)
+
+	// 3. Zero-jump manual viewport materialization.
+	pxBefore, pyBefore := vpNB.toPixel(0.5, -0.5)
+	nv.materializeManualViewport(bounds)
+	assert.False(t, scp.Settings.Nyquist.AutoScale)
+	vpManual := nv.activeViewport(bounds, seriesNB, unitModeNB)
+	pxAfter, pyAfter := vpManual.toPixel(0.5, -0.5)
+	assert.InDelta(t, float64(pxBefore), float64(pxAfter), 0.5)
+	assert.InDelta(t, float64(pyBefore), float64(pyAfter), 0.5)
 }
 
 func TestNyquistEndToEnd_DemoMode(t *testing.T) {
