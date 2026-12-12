@@ -2,11 +2,115 @@ package gui
 
 import (
 	"fynescope/control"
+	"fynescope/disp7"
 	"fynescope/genericps"
 	"log/slog"
 
 	"fyne.io/fyne/v2"
 )
+
+type dispMeasureUpdate struct {
+	minV, maxV, frq, period *disp7.DigitArray
+	minVal, maxVal          float64
+	hasFrq                  bool
+	frqVal                  float64
+	frqDpos                 int
+	frqUnit                 string
+	periodVal               float64
+	periodDpos              int
+	periodUnit              string
+}
+
+func scaleFrequency(f float64) (scaled float64, unit string, dpos int) {
+	unitIdx := 0
+	switch {
+	case f < maxFrqDisp/1000:
+		unitIdx = 0
+		dpos = 3
+	case f < maxFrqDisp/100:
+		unitIdx = 0
+		dpos = 2
+	case f < maxFrqDisp/10:
+		unitIdx = 0
+		dpos = 1
+	case f < maxFrqDisp:
+	case f < 10*maxFrqDisp:
+		f /= 1000
+		unitIdx = 1
+		dpos = 2
+	case f < 100*maxFrqDisp:
+		f /= 1000
+		unitIdx = 1
+		dpos = 1
+	case f < 1000*maxFrqDisp:
+		f /= 1000000
+		unitIdx = 2
+		dpos = 3
+	case f < 10000*maxFrqDisp:
+		f /= 1000000
+		unitIdx = 2
+		dpos = 2
+	case f < 100000*maxFrqDisp:
+		f /= 1000000
+		unitIdx = 2
+		dpos = 1
+	}
+	return f, frqUnits[unitIdx], dpos
+}
+
+func scalePeriod(periodSec float64) (scaled float64, unit string, dpos int) {
+	unitIdx := 0
+	period := 1e9 * periodSec
+	switch {
+	case period < maxPeriodDisp:
+	case period < 10*maxPeriodDisp:
+		period /= 1000
+		unitIdx = 1
+		dpos = 2
+	case period < 100*maxPeriodDisp:
+		period /= 1000
+		unitIdx = 1
+		dpos = 1
+	case period < 1000*maxPeriodDisp:
+		period /= 1000000
+		unitIdx = 2
+		dpos = 3
+	case period < 10000*maxPeriodDisp:
+		period /= 1000000
+		unitIdx = 2
+		dpos = 2
+	case period < 100000*maxPeriodDisp:
+		period /= 1000000
+		unitIdx = 2
+		dpos = 1
+	case period < 1000000*maxPeriodDisp:
+		period /= 10000000
+		unitIdx = 3
+		dpos = 1
+	case period < 10000000*maxPeriodDisp:
+		period /= 100000000
+		unitIdx = 3
+		dpos = 1
+	}
+	return period, periodUnits[unitIdx], dpos
+}
+
+func computeDispUpdate(minV, maxV, frq, periodDisp *disp7.DigitArray, minVal, maxVal float32, f, period float64) dispMeasureUpdate {
+	upd := dispMeasureUpdate{
+		minV:   minV,
+		maxV:   maxV,
+		frq:    frq,
+		period: periodDisp,
+		minVal: float64(minVal / 1000),
+		maxVal: float64(maxVal / 1000),
+	}
+	if f != 0 {
+		upd.hasFrq = true
+		upd.frqVal, upd.frqUnit, upd.frqDpos = scaleFrequency(f)
+		upd.periodVal, upd.periodUnit, upd.periodDpos = scalePeriod(period)
+	}
+	return upd
+}
 
 var (
 	frqUnits    = [...]string{" Hz", " kHz", " MHz"}
@@ -469,6 +573,7 @@ func (scp *ScpDesc) numOfMeasurements() (numberOfMeasurements int) {
 
 func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, samplingTimeInterval float64) {
 	numberOfMeasurements := scp.numOfMeasurements()
+	var dispUpdates []dispMeasureUpdate
 	for channelIndex := range buffers {
 		channel := &scp.Settings.Channels[channelIndex]
 		channelViewer := &scp.channelViewers[channelIndex]
@@ -548,16 +653,8 @@ func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, 
 				nf := float32(numberOfMeasurements)
 				avg.min = avg.min / nf
 				avg.max = avg.max / nf
-				minViewer := channelViewer.minV
-				maxViewer := channelViewer.maxV
 				min = avg.min
 				max = avg.max
-				minViewer.SilentSetFloatValue(float64(min/1000), 3)
-				maxViewer.SilentSetFloatValue(float64(max/1000), 3)
-				fyne.Do(func() {
-					minViewer.Refresh()
-					maxViewer.Refresh()
-				})
 
 				avg.max = 0
 				avg.min = 0
@@ -572,91 +669,11 @@ func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, 
 						mean-0.8*(mean-min), samplingTimeInterval)
 				}
 
-				if f == 0 {
-					scp.channelViewers[channelIndex].frq.SilentSetFloatValue(0, 0)
-					scp.channelViewers[channelIndex].period.SilentSetFloatValue(0, 0)
-					fyne.Do(func() {
-						scp.channelViewers[channelIndex].frq.Refresh()
-						scp.channelViewers[channelIndex].period.Refresh()
-					})
-					continue
-				}
-
-				dpos := 0
-				unit := 0
-				switch {
-				case f < maxFrqDisp/1000:
-					unit = 0
-					dpos = 3
-				case f < maxFrqDisp/100:
-					unit = 0
-					dpos = 2
-				case f < maxFrqDisp/10:
-					unit = 0
-					dpos = 1
-				case f < maxFrqDisp:
-				case f < 10*maxFrqDisp:
-					f /= 1000
-					unit = 1
-					dpos = 2
-				case f < 100*maxFrqDisp:
-					f /= 1000
-					unit = 1
-					dpos = 1
-				case f < 1000*maxFrqDisp:
-					f /= 1000000
-					unit = 2
-					dpos = 3
-				case f < 10000*maxFrqDisp:
-					f /= 1000000
-					unit = 2
-					dpos = 2
-				case f < 100000*maxFrqDisp:
-					f /= 1000000
-					unit = 2
-					dpos = 1
-				}
-				scp.channelViewers[channelIndex].frq.SilentSetFloatValue(f, dpos)
-				scp.channelViewers[channelIndex].frq.SetUnit(frqUnits[unit])
-				fyne.Do(scp.channelViewers[channelIndex].frq.Refresh)
-
-				dpos = 0
-				unit = 0
-				period = 1e9 * period
-				switch {
-				case period < maxPeriodDisp:
-				case period < 10*maxPeriodDisp:
-					period /= 1000
-					unit = 1
-					dpos = 2
-				case period < 100*maxPeriodDisp:
-					period /= 1000
-					unit = 1
-					dpos = 1
-				case period < 1000*maxPeriodDisp:
-					period /= 1000000
-					unit = 2
-					dpos = 3
-				case period < 10000*maxPeriodDisp:
-					period /= 1000000
-					unit = 2
-					dpos = 2
-				case period < 100000*maxPeriodDisp:
-					period /= 1000000
-					unit = 2
-					dpos = 1
-				case period < 1000000*maxPeriodDisp:
-					period /= 10000000
-					unit = 3
-					dpos = 1
-				case period < 10000000*maxPeriodDisp:
-					period /= 100000000
-					unit = 3
-					dpos = 1
-				}
-				scp.channelViewers[channelIndex].period.SilentSetFloatValue(period, dpos)
-				scp.channelViewers[channelIndex].period.SetUnit(periodUnits[unit])
-				fyne.Do(scp.channelViewers[channelIndex].period.Refresh)
+				dispUpdates = append(dispUpdates, computeDispUpdate(
+					channelViewer.minV, channelViewer.maxV,
+					channelViewer.frq, channelViewer.period,
+					min, max, f, period,
+				))
 			}
 		}
 	}
@@ -723,12 +740,6 @@ func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, 
 
 					min = avg.min
 					max = avg.max
-					scp.vchMinV.SilentSetFloatValue(float64(min/1000), 3)
-					scp.vchMaxV.SilentSetFloatValue(float64(max/1000), 3)
-					fyne.Do(func() {
-						scp.vchMinV.Refresh()
-						scp.vchMaxV.Refresh()
-					})
 
 					avg.max = 0
 					avg.min = 0
@@ -741,93 +752,50 @@ func (scp *ScpDesc) UpdateMeasurements(buffers [][]int16, buffersMin [][]int16, 
 						f, period = measureFrq(dest, mean, mean+0.8*(max-mean), mean-0.8*(mean-min), samplingTimeInterval)
 					}
 
-					if f == 0 {
-						scp.vchFrq.SilentSetFloatValue(0, 0)
-						scp.vchPeriod.SilentSetFloatValue(0, 0)
-						fyne.Do(func() {
-							scp.vchFrq.Refresh()
-							scp.vchPeriod.Refresh()
-						})
-					} else {
-						dpos := 0
-						unit := 0
-						switch {
-						case f < maxFrqDisp/1000:
-							unit = 0
-							dpos = 3
-						case f < maxFrqDisp/100:
-							unit = 0
-							dpos = 2
-						case f < maxFrqDisp/10:
-							unit = 0
-							dpos = 1
-						case f < maxFrqDisp:
-						case f < 10*maxFrqDisp:
-							f /= 1000
-							unit = 1
-							dpos = 2
-						case f < 100*maxFrqDisp:
-							f /= 1000
-							unit = 1
-							dpos = 1
-						case f < 1000*maxFrqDisp:
-							f /= 1000000
-							unit = 2
-							dpos = 3
-						case f < 10000*maxFrqDisp:
-							f /= 1000000
-							unit = 2
-							dpos = 2
-						case f < 100000*maxFrqDisp:
-							f /= 1000000
-							unit = 2
-							dpos = 1
-						}
-						scp.vchFrq.SilentSetFloatValue(f, dpos)
-						scp.vchFrq.SetUnit(frqUnits[unit])
-						fyne.Do(scp.vchFrq.Refresh)
-
-						dpos = 0
-						unit = 0
-						period = 1e9 * period
-						switch {
-						case period < maxPeriodDisp:
-						case period < 10*maxPeriodDisp:
-							period /= 1000
-							unit = 1
-							dpos = 2
-						case period < 100*maxPeriodDisp:
-							period /= 1000
-							unit = 1
-							dpos = 1
-						case period < 1000*maxPeriodDisp:
-							period /= 1000000
-							unit = 2
-							dpos = 3
-						case period < 10000*maxPeriodDisp:
-							period /= 1000000
-							unit = 2
-							dpos = 2
-						case period < 100000*maxPeriodDisp:
-							period /= 1000000
-							unit = 2
-							dpos = 1
-						case period < 1000000*maxPeriodDisp:
-							period /= 10000000
-							unit = 3
-							dpos = 1
-						case period < 10000000*maxPeriodDisp:
-							period /= 100000000
-							unit = 3
-							dpos = 1
-						}
-						scp.vchPeriod.SilentSetFloatValue(period, dpos)
-						scp.vchPeriod.SetUnit(periodUnits[unit])
-						fyne.Do(scp.vchPeriod.Refresh)
-					}
+					dispUpdates = append(dispUpdates, computeDispUpdate(
+						scp.vchMinV, scp.vchMaxV,
+						scp.vchFrq, scp.vchPeriod,
+						min, max, f, period,
+					))
 				}
 			}
 		}
+	}
+
+	if len(dispUpdates) > 0 {
+		fyne.Do(func() {
+			for _, u := range dispUpdates {
+				if u.minV != nil {
+					u.minV.SilentSetFloatValue(u.minVal, 3)
+					u.minV.Refresh()
+				}
+				if u.maxV != nil {
+					u.maxV.SilentSetFloatValue(u.maxVal, 3)
+					u.maxV.Refresh()
+				}
+				if !u.hasFrq {
+					if u.frq != nil {
+						u.frq.SilentSetFloatValue(0, 0)
+						u.frq.Refresh()
+					}
+					if u.period != nil {
+						u.period.SilentSetFloatValue(0, 0)
+						u.period.Refresh()
+					}
+				} else {
+					if u.frq != nil {
+						u.frq.SilentSetFloatValue(u.frqVal, u.frqDpos)
+						u.frq.SetUnit(u.frqUnit)
+						u.frq.Refresh()
+					}
+					if u.period != nil {
+						u.period.SilentSetFloatValue(u.periodVal, u.periodDpos)
+						u.period.SetUnit(u.periodUnit)
+						u.period.Refresh()
+					}
+				}
+			}
+		})
 	}
 
 	if scp.controlTab != nil && isFreqSweepFunction(scp.getActiveFunctionIndex()) {

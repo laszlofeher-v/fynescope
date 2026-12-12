@@ -196,6 +196,10 @@ func (raster *screenRaster) MouseMoved(event *desktop.MouseEvent) {
 }
 
 func (raster *screenRaster) LeftMouseDown(event *desktop.MouseEvent) {
+	raster.leftMouseDown(event, true)
+}
+
+func (raster *screenRaster) leftMouseDown(event *desktop.MouseEvent, refresh bool) {
 	if raster.disableInput {
 		return
 	}
@@ -267,7 +271,9 @@ func (raster *screenRaster) LeftMouseDown(event *desktop.MouseEvent) {
 			}
 		}
 	}
-	raster.Refresh()
+	if refresh {
+		raster.Refresh()
+	}
 }
 
 func (raster *screenRaster) MouseDown(event *desktop.MouseEvent) {
@@ -277,12 +283,13 @@ func (raster *screenRaster) MouseDown(event *desktop.MouseEvent) {
 	raster.dragging = true
 	raster.mouseX = event.Position.X
 	raster.mouseY = event.Position.Y
-	canvas.Refresh(raster)
 	switch {
 	case event.Button == desktop.RightMouseButton:
+		raster.Refresh()
 	case event.Button == desktop.LeftMouseButton:
-		raster.LeftMouseDown(event)
+		raster.leftMouseDown(event, true)
 	default:
+		raster.Refresh()
 	}
 	drawers := raster.Drawers()
 	for i := range drawers {
@@ -461,7 +468,7 @@ func (raster *screenRaster) Dragged(event *fyne.DragEvent) {
 			PointEvent: fyne.PointEvent{Position: startPos},
 			Button:     desktop.LeftMouseButton,
 		}
-		raster.LeftMouseDown(me)
+		raster.leftMouseDown(me, false)
 		for i := range raster.Drawers() {
 			if m, ok := raster.Drawers()[i].(mouser); ok {
 				m.mouseDown(desktop.LeftMouseButton, 0, startPos.X, startPos.Y)

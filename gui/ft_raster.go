@@ -814,17 +814,24 @@ func (sv *signalViewer) drawNormal(w, h float64, bounds image.Rectangle, zeroOff
 					flushCol()
 				} //drawLinear
 
-				// sinc interpolation
+				// sinc interpolation (Lanczos-32 windowed sinc)
 				drawSinc := func() {
 					t := t0 // Exact pixel position of sample 0
 					totalSamples := len(displayBuffer)
+					const sincWindow = 32
 
 					sincInterpolation := func(nf float64, n int) float64 {
-						a := math.Pi * (nf - float64(n))
-						if a == 0 {
+						d := nf - float64(n)
+						if d == 0 {
 							return 1.0
 						}
-						return math.Sin(a) / a
+						ad := math.Abs(d)
+						if ad >= sincWindow {
+							return 0
+						}
+						a := math.Pi * d
+						aw := a / sincWindow
+						return (math.Sin(a) / a) * (math.Sin(aw) / aw)
 					}
 
 					var prevX, prevY float32
@@ -833,12 +840,11 @@ func (sv *signalViewer) drawNormal(w, h float64, bounds image.Rectangle, zeroOff
 						nf := (float64(x-bounds.Min.X) - t) / deltaT
 						v := float64(0)
 						centerN := int(math.Round(nf))
-						window := 1000
-						startN := centerN - window
+						startN := centerN - sincWindow
 						if startN < 0 {
 							startN = 0
 						}
-						endN := centerN + window
+						endN := centerN + sincWindow + 1
 						if endN > totalSamples {
 							endN = totalSamples
 						}
@@ -1697,34 +1703,83 @@ func (scp *ScpDesc) setFtHDivsX() {
 	}
 }
 
+func drawGridDivisions(signalScreen draw.Image, divsY, divsX []float32, yOffset float32, col color.Color) {
+	bounds := signalScreen.Bounds()
+	if bounds.Empty() {
+		return
+	}
+	if rgba, ok := signalScreen.(*image.RGBA); ok {
+		cr, cg, cb, ca := col.RGBA()
+		r, g, b, a := uint8(cr>>8), uint8(cg>>8), uint8(cb>>8), uint8(ca>>8)
+		pix := rgba.Pix
+		stride := rgba.Stride
+		for _, v := range divsY {
+			if v < 0 {
+				continue
+			}
+			yi := int(math.Round(float64(v + yOffset)))
+			if yi < bounds.Min.Y || yi >= bounds.Max.Y {
+				continue
+			}
+			off := rgba.PixOffset(bounds.Min.X, yi)
+			for x, counter := bounds.Min.X, 0; x < bounds.Max.X; x, counter = x+1, counter+1 {
+				if counter%10 < 4 {
+					pix[off] = r
+					pix[off+1] = g
+					pix[off+2] = b
+					pix[off+3] = a
+				}
+				off += 4
+			}
+		}
+		for _, v := range divsX {
+			xi := int(math.Round(float64(v)))
+			if xi < bounds.Min.X || xi >= bounds.Max.X {
+				continue
+			}
+			off := rgba.PixOffset(xi, bounds.Min.Y)
+			for y, counter := bounds.Min.Y, 0; y < bounds.Max.Y; y, counter = y+1, counter+1 {
+				if counter%10 < 4 {
+					pix[off] = r
+					pix[off+1] = g
+					pix[off+2] = b
+					pix[off+3] = a
+				}
+				off += stride
+			}
+		}
+		return
+	}
+
+	for _, v := range divsY {
+		if v < 0 {
+			continue
+		}
+		yi := int(math.Round(float64(v + yOffset)))
+		for x, counter := bounds.Min.X, 0; x < bounds.Max.X; x, counter = x+1, counter+1 {
+			if counter%10 < 4 {
+				signalScreen.Set(x, yi, col)
+			}
+		}
+	}
+	for _, v := range divsX {
+		xi := int(math.Round(float64(v)))
+		for y, counter := bounds.Min.Y, 0; y < bounds.Max.Y; y, counter = y+1, counter+1 {
+			if counter%10 < 4 {
+				signalScreen.Set(xi, y, col)
+			}
+		}
+	}
+}
+
 func (scp *ScpDesc) drawFtDivisions() {
 	if scp.ftScopeSignalScreen == nil {
 		return
 	}
 	bounds := scp.ftScopeSignalScreen.Bounds()
+	draw.Draw(scp.ftScopeFullScreen, bounds, &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
 	drawDivs := func(yOffset float32, col color.Color) {
-		draw.Draw(scp.ftScopeFullScreen, bounds, &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
-		for _, v := range scp.ftDivsY {
-			if v < 0 {
-				continue
-			}
-			counter := 0
-			for x := float64(bounds.Min.X); x <= float64(bounds.Max.X); x = x + 1.0 {
-				if counter%10 < 4 {
-					scp.ftScopeSignalScreen.Set(int(math.Round(x)), int(math.Round(float64(v+yOffset))), col)
-				}
-				counter++
-			}
-		}
-		for _, v := range scp.ftDivsX {
-			counter := 0
-			for y := float64(bounds.Min.Y); y <= float64(bounds.Max.Y); y = y + 1.0 {
-				if counter%10 < 4 {
-					scp.ftScopeSignalScreen.Set(int(math.Round(float64(v))), int(math.Round(float64(y))), col)
-				}
-				counter++
-			}
-		}
+		drawGridDivisions(scp.ftScopeSignalScreen, scp.ftDivsY[:], scp.ftDivsX[:], yOffset, col)
 	}
 	channelIndex := scp.displayMovedDivs - 1
 	col := scp.theme.Color(ColorNameDivision, 0)
@@ -1792,29 +1847,9 @@ func (scp *ScpDesc) drawTzDivisions() {
 		return
 	}
 	bounds := scp.timeZoomScopeSignalScreen.Bounds()
+	draw.Draw(scp.timeZoomScopeFullScreen, bounds, &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
 	drawDivs := func(yOffset float32, col color.Color) {
-		draw.Draw(scp.timeZoomScopeFullScreen, bounds, &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
-		for _, v := range scp.timeZoomDivsY {
-			if v < 0 {
-				continue
-			}
-			counter := 0
-			for x := float64(bounds.Min.X); x <= float64(bounds.Max.X); x = x + 1.0 {
-				if counter%10 < 4 {
-					scp.timeZoomScopeSignalScreen.Set(int(math.Round(x)), int(math.Round(float64(v+yOffset))), col)
-				}
-				counter++
-			}
-		}
-		for _, v := range scp.timeZoomDivsX {
-			counter := 0
-			for y := float64(bounds.Min.Y); y <= float64(bounds.Max.Y); y = y + 1.0 {
-				if counter%10 < 4 {
-					scp.timeZoomScopeSignalScreen.Set(int(math.Round(float64(v))), int(math.Round(float64(y))), col)
-				}
-				counter++
-			}
-		}
+		drawGridDivisions(scp.timeZoomScopeSignalScreen, scp.timeZoomDivsY[:], scp.timeZoomDivsX[:], yOffset, col)
 	}
 	channelIndex := scp.displayMovedDivs - 1
 	col := scp.theme.Color(ColorNameDivision, 0)
@@ -1981,10 +2016,7 @@ func (scp *ScpDesc) partitionFtScreen(w, h float32) {
 			sampleMultiplier = 1.0
 		}
 	}
-	screenWidth := float64(scp.ftScopeSignalScreen.Bounds().Dx()-1) * sampleMultiplier
-	if screenWidth > 1000000 {
-		screenWidth = 1000000
-	}
+	screenWidth := scp.ftTargetScreenWidth(sampleMultiplier)
 	scp.psControl.SetScopeScreenWidth(screenWidth)
 	scp.ftBottomLabelViewer = newTimelLabelViewer(scp.ftScopeFullScreen,
 		image.Rect(int(math.Round(0)), int(math.Round(float64(h-defaultTimeMargin))),
@@ -2167,8 +2199,6 @@ func (scp *ScpDesc) ftRasterGenerator(wInt int, hInt int) image.Image {
 		draw.Draw(scp.ftScopeFullScreen, scp.ftScopeFullScreen.Bounds(), &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
 		getFlag(scp.repartition) //clear flag
 		scp.partitionFtScreen(w, h)
-		scp.setFtVDivsY()
-		scp.setFtHDivsX()
 	} else if getFlag(scp.repartition) {
 		slog.Debug("REPARTITION")
 		switch scp.triggerSettingMsg.Type {
@@ -2193,12 +2223,8 @@ func (scp *ScpDesc) ftRasterGenerator(wInt int, hInt int) image.Image {
 		}
 		scp.partitionFtScreen(w, h)
 		draw.Draw(scp.ftScopeFullScreen, scp.ftScopeFullScreen.Bounds(), &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
-		scp.setFtVDivsY()
-		scp.setFtHDivsX()
 	} else if scp.ftScopeSignalScreen == nil {
 		slog.Debug("ftScopeSignalScreen == nil")
-		scp.setFtVDivsY()
-		scp.setFtHDivsX()
 	} else if getFlag(scp.themeChanged) {
 		slog.Debug("themeChanged")
 		draw.Draw(scp.ftScopeFullScreen, scp.ftScopeFullScreen.Bounds(), &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
@@ -2210,8 +2236,6 @@ func (scp *ScpDesc) ftRasterGenerator(wInt int, hInt int) image.Image {
 			tl := scp.ftBottomLabelViewer.(*timeLabelViewer)
 			tl.enableRefresh()
 		}
-	} else { // display signal only
-		draw.Draw(scp.ftScopeFullScreen, scp.ftScopeSignalScreen.Bounds(), &image.Uniform{scp.theme.Color(ColorNameSignalBackground, 0)}, image.ZP, draw.Src)
 	}
 	scp.setFtVDivsY()
 	scp.setFtHDivsX()

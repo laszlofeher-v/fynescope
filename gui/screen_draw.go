@@ -258,6 +258,87 @@ func drawLine(img draw.Image, xf0, yf0, xf1, yf1 float32, c color.Color) (err er
 		return nil
 	}
 
+	if rgba, ok := img.(*image.RGBA); ok {
+		cr, cg, cb, ca := c.RGBA()
+		r, g, b, a := uint8(cr>>8), uint8(cg>>8), uint8(cb>>8), uint8(ca>>8)
+		pix := rgba.Pix
+		stride := rgba.Stride
+
+		if x0 == x1 {
+			if y0 > y1 {
+				y0, y1 = y1, y0
+			}
+			off := rgba.PixOffset(x0, y0)
+			for y := y0; y <= y1; y++ {
+				pix[off] = r
+				pix[off+1] = g
+				pix[off+2] = b
+				pix[off+3] = a
+				off += stride
+			}
+			return nil
+		}
+		if y0 == y1 {
+			if x0 > x1 {
+				x0, x1 = x1, x0
+			}
+			off := rgba.PixOffset(x0, y0)
+			for x := x0; x <= x1; x++ {
+				pix[off] = r
+				pix[off+1] = g
+				pix[off+2] = b
+				pix[off+3] = a
+				off += 4
+			}
+			return nil
+		}
+
+		dx := abs(x1 - x0)
+		sx := -1
+		stepX := -4
+		if x0 < x1 {
+			sx = 1
+			stepX = 4
+		}
+		dy := -abs(y1 - y0)
+		sy := -1
+		stepY := -stride
+		if y0 < y1 {
+			sy = 1
+			stepY = stride
+		}
+		errAcc := dx + dy
+		maxIter := bounds.Dx() + bounds.Dy() + 10
+		off := rgba.PixOffset(x0, y0)
+		for n := 0; n < maxIter; n++ {
+			pix[off] = r
+			pix[off+1] = g
+			pix[off+2] = b
+			pix[off+3] = a
+			if x0 == x1 && y0 == y1 {
+				break
+			}
+			e2 := 2 * errAcc
+			if e2 >= dy {
+				if x0 == x1 {
+					break
+				}
+				errAcc += dy
+				x0 += sx
+				off += stepX
+			}
+			if e2 <= dx {
+				if y0 == y1 {
+					break
+				}
+				errAcc += dx
+				y0 += sy
+				off += stepY
+			}
+		}
+		return nil
+	}
+
 	dx := abs(x1 - x0)
 	sx := -1
 	if x0 < x1 {
@@ -314,6 +395,27 @@ func drawCircle(img draw.Image, x0, y0, r float32, c color.Color) {
 	if x0+r < bMinX || x0-r >= bMaxX || y0+r < bMinY || y0-r >= bMaxY {
 		return
 	}
+
+	var setPx func(px, py int)
+	if rgba, ok := img.(*image.RGBA); ok {
+		cr, cg, cb, ca := c.RGBA()
+		cr8, cg8, cb8, ca8 := uint8(cr>>8), uint8(cg>>8), uint8(cb>>8), uint8(ca>>8)
+		pix := rgba.Pix
+		setPx = func(px, py int) {
+			if px >= bounds.Min.X && px < bounds.Max.X && py >= bounds.Min.Y && py < bounds.Max.Y {
+				off := rgba.PixOffset(px, py)
+				pix[off] = cr8
+				pix[off+1] = cg8
+				pix[off+2] = cb8
+				pix[off+3] = ca8
+			}
+		}
+	} else {
+		setPx = func(px, py int) {
+			img.Set(px, py, c)
+		}
+	}
+
 	r34 := 3 * r / 4
 	for r > r34 {
 		x, y, dx, dy := (r - 1), float32(0), float32(1), float32(1)
@@ -327,14 +429,14 @@ func drawCircle(img draw.Image, x0, y0, r float32, c color.Color) {
 			x0mx := int(math.Round(float64(x0 - x)))
 			y0my := int(math.Round(float64(y0 - y)))
 			y0mx := int(math.Round(float64(y0 - x)))
-			img.Set(x0px, y0py, c)
-			img.Set(x0py, y0px, c)
-			img.Set(x0my, y0px, c)
-			img.Set(x0mx, y0py, c)
-			img.Set(x0mx, y0my, c)
-			img.Set(x0my, y0mx, c)
-			img.Set(x0py, y0mx, c)
-			img.Set(x0px, y0my, c)
+			setPx(x0px, y0py)
+			setPx(x0py, y0px)
+			setPx(x0my, y0px)
+			setPx(x0mx, y0py)
+			setPx(x0mx, y0my)
+			setPx(x0my, y0mx)
+			setPx(x0py, y0mx)
+			setPx(x0px, y0my)
 			if err <= 0 {
 				y++
 				err += dy

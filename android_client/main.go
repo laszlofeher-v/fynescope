@@ -223,6 +223,9 @@ func (c *clientApp) buildConnectUI(statusMsg string, isErr bool) fyne.CanvasObje
 
 		go func() {
 			cli, err := c.dialFunc(normalized)
+			if err == nil && cli != nil {
+				cli.PrefetchMetadata()
+			}
 			fyne.Do(func() {
 				if connectBtn != nil {
 					connectBtn.Enable()
@@ -376,7 +379,7 @@ func (c *clientApp) onConnected(addr string, cli *netcontrol.Client) {
 // master window to the server connection screen.
 func (c *clientApp) disconnectActiveSession(msg string) {
 	if c.activeScp != nil {
-		c.activeScp.SaveSettings()
+		c.activeScp.SaveSettingsNow()
 		c.activeScp = nil
 	}
 	if c.activeCli != nil {

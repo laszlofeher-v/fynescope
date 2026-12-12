@@ -1,6 +1,7 @@
 package netcontrol
 
 import (
+	"bufio"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -29,12 +30,20 @@ type Server struct {
 type clientSession struct {
 	server   *Server
 	conn     net.Conn
+	br       *bufio.Reader
+	bw       *bufio.Writer
 	enc      *gob.Encoder
 	dec      *gob.Decoder
 	closedCh chan struct{}
 
-	mu     sync.Mutex
-	closed bool
+	ctrlCh      chan *ServerMessage
+	frameMu     sync.Mutex
+	pendingFrame *ServerMessage
+	frameNotify chan struct{}
+
+	mu        sync.Mutex
+	closed    bool
+	closeOnce sync.Once
 }
 
 func computeWriteTimeout(msg *ServerMessage) time.Duration {
@@ -98,29 +107,99 @@ func computeWriteTimeout(msg *ServerMessage) time.Duration {
 	}
 }
 
-func (cs *clientSession) send(msg *ServerMessage) error {
+func (cs *clientSession) writeMsg(msg *ServerMessage) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 
-	if cs.closed {
+	select {
+	case <-cs.closedCh:
 		return net.ErrClosed
+	default:
 	}
 
 	timeout := computeWriteTimeout(msg)
 	_ = cs.conn.SetWriteDeadline(time.Now().Add(timeout))
 	err := cs.enc.Encode(msg)
+	if err == nil {
+		err = cs.bw.Flush()
+	}
 	_ = cs.conn.SetWriteDeadline(time.Time{})
 	return err
 }
 
+func (cs *clientSession) writeLoop() {
+	for {
+		select {
+		case <-cs.closedCh:
+			return
+		case msg := <-cs.ctrlCh:
+			if err := cs.writeMsg(msg); err != nil {
+				slog.Debug("client session send error", "err", err)
+				cs.server.removeClient(cs)
+				return
+			}
+			continue
+		default:
+		}
+		select {
+		case <-cs.closedCh:
+			return
+		case msg := <-cs.ctrlCh:
+			if err := cs.writeMsg(msg); err != nil {
+				slog.Debug("client session send error", "err", err)
+				cs.server.removeClient(cs)
+				return
+			}
+		case <-cs.frameNotify:
+			cs.frameMu.Lock()
+			msg := cs.pendingFrame
+			cs.pendingFrame = nil
+			cs.frameMu.Unlock()
+			if msg != nil {
+				if err := cs.writeMsg(msg); err != nil {
+					slog.Debug("client session send error", "err", err)
+					cs.server.removeClient(cs)
+					return
+				}
+			}
+		}
+	}
+}
+
+func (cs *clientSession) send(msg *ServerMessage) error {
+	select {
+	case <-cs.closedCh:
+		return net.ErrClosed
+	default:
+	}
+
+	if msg.Type == TypeRefresh || msg.Type == TypeRefreshEts {
+		cs.frameMu.Lock()
+		cs.pendingFrame = msg
+		cs.frameMu.Unlock()
+		select {
+		case cs.frameNotify <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+
+	select {
+	case <-cs.closedCh:
+		return net.ErrClosed
+	case cs.ctrlCh <- msg:
+		return nil
+	}
+}
+
 func (cs *clientSession) close() {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if !cs.closed {
-		cs.closed = true
+	cs.closeOnce.Do(func() {
 		close(cs.closedCh)
 		_ = cs.conn.Close()
-	}
+		cs.mu.Lock()
+		cs.closed = true
+		cs.mu.Unlock()
+	})
 }
 
 // NewServer creates a new Server instance backed by the given ScopeController.
@@ -138,16 +217,43 @@ func NewServer(ctrl control.ScopeController) *Server {
 	return s
 }
 
+func cloneInt16Slices(src [][]int16) [][]int16 {
+	if src == nil {
+		return nil
+	}
+	dst := make([][]int16, len(src))
+	for i, s := range src {
+		if s != nil {
+			cp := make([]int16, len(s))
+			copy(cp, s)
+			dst[i] = cp
+		}
+	}
+	return dst
+}
+
+func cloneInt64Slice(src []int64) []int64 {
+	if src == nil {
+		return nil
+	}
+	cp := make([]int64, len(src))
+	copy(cp, src)
+	return cp
+}
+
 // RegisterCallbacks sets up the scope callbacks on the underlying ScopeController
 // to stream waveform and status telemetry to all active client connections.
 func (s *Server) RegisterCallbacks() {
 	s.ctrl.SetRefreshCallback(func(buffers [][]int16, buffersMin [][]int16, digitalBuffers [][]int16, startTimeOffset int64, xRoundError float64, samplingTimeInterval float64) {
+		if s.ClientCount() == 0 {
+			return
+		}
 		s.broadcast(&ServerMessage{
 			Type: TypeRefresh,
 			Payload: &DataMessage{
-				Buffers:              buffers,
-				BuffersMin:           buffersMin,
-				DigitalBuffers:       digitalBuffers,
+				Buffers:              cloneInt16Slices(buffers),
+				BuffersMin:           cloneInt16Slices(buffersMin),
+				DigitalBuffers:       cloneInt16Slices(digitalBuffers),
 				StartTimeOffset:      startTimeOffset,
 				XRoundError:          xRoundError,
 				SamplingTimeInterval: samplingTimeInterval,
@@ -156,11 +262,14 @@ func (s *Server) RegisterCallbacks() {
 	})
 
 	s.ctrl.SetRefreshEtsCallback(func(buffers [][]int16, etsOutBuffer []int64, xRoundError float64, samplingTimeInterval float64) {
+		if s.ClientCount() == 0 {
+			return
+		}
 		s.broadcast(&ServerMessage{
 			Type: TypeRefreshEts,
 			Payload: &EtsDataMessage{
-				Buffers:              buffers,
-				EtsOutBuffer:         etsOutBuffer,
+				Buffers:              cloneInt16Slices(buffers),
+				EtsOutBuffer:         cloneInt64Slice(etsOutBuffer),
 				XRoundError:          xRoundError,
 				SamplingTimeInterval: samplingTimeInterval,
 			},
@@ -318,16 +427,26 @@ func (s *Server) acceptLoop(ln net.Listener) error {
 }
 
 func (s *Server) handleClient(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	br := bufio.NewReaderSize(conn, 64*1024)
+	bw := bufio.NewWriterSize(conn, 64*1024)
 	session := &clientSession{
-		server:   s,
-		conn:     conn,
-		enc:      gob.NewEncoder(conn),
-		dec:      gob.NewDecoder(conn),
-		closedCh: make(chan struct{}),
+		server:      s,
+		conn:        conn,
+		br:          br,
+		bw:          bw,
+		enc:         gob.NewEncoder(bw),
+		dec:         gob.NewDecoder(br),
+		closedCh:    make(chan struct{}),
+		ctrlCh:      make(chan *ServerMessage, 64),
+		frameNotify: make(chan struct{}, 1),
 	}
 
 	s.addClient(session)
 	defer s.removeClient(session)
+	go session.writeLoop()
 
 	for {
 		select {

@@ -193,6 +193,9 @@ type (
 		ffFftSamples      int
 		filterPaddedBuf   []float32
 		refreshPending    int32
+		lastAutoRefreshNs atomic.Int64
+		saveTimerMu       sync.Mutex
+		saveTimer         *time.Timer
 		ffAutoRangedFreq  float64
 		ffOriginalRanges  map[genericps.ChannelId]genericps.RangeEnum
 		ffCurrentFreqDisp *disp7.DigitArray
@@ -466,19 +469,42 @@ func getFlag(flag chan struct{}) bool {
 	}
 }
 
-// SaveSettings asynchronously persists the settings to SettingFileName.
+// SaveSettings asynchronously persists the settings to SettingFileName,
+// coalescing rapid updates (e.g. slider/label drags) via a short debounce timer.
 // Writes are serialized by settingsLocker; it is a no-op without a file name.
 func (scp *ScpDesc) SaveSettings() {
 	if scp.SettingFileName == "" {
 		return
 	}
-	go func() {
-		scp.settingsLocker.Lock()
-		defer scp.settingsLocker.Unlock()
-		if err := settings.Save(scp.SettingFileName, scp.Settings); err != nil {
-			slog.Error("failed to save settings", "err", err)
-		}
-	}()
+	scp.saveTimerMu.Lock()
+	defer scp.saveTimerMu.Unlock()
+	if scp.saveTimer != nil {
+		scp.saveTimer.Reset(500 * time.Millisecond)
+		return
+	}
+	scp.saveTimer = time.AfterFunc(500*time.Millisecond, scp.saveSettingsImmediate)
+}
+
+// SaveSettingsNow cancels any pending debounced write and persists settings immediately.
+func (scp *ScpDesc) SaveSettingsNow() {
+	if scp.SettingFileName == "" {
+		return
+	}
+	scp.saveTimerMu.Lock()
+	if scp.saveTimer != nil {
+		scp.saveTimer.Stop()
+		scp.saveTimer = nil
+	}
+	scp.saveTimerMu.Unlock()
+	scp.saveSettingsImmediate()
+}
+
+func (scp *ScpDesc) saveSettingsImmediate() {
+	scp.settingsLocker.Lock()
+	defer scp.settingsLocker.Unlock()
+	if err := settings.Save(scp.SettingFileName, scp.Settings); err != nil {
+		slog.Error("failed to save settings", "err", err)
+	}
 }
 
 // UpdateMousePos stores the mouse position in window coordinates, converting
@@ -1593,16 +1619,36 @@ func (scp *ScpDesc) build2000Gui() {
 		}
 
 		isSingle := scp.triggerSettingMsg.Mode == control.Single
-		if isSingle || atomic.CompareAndSwapInt32(&scp.refreshPending, 0, 1) {
-			fyne.Do(func() {
+		if isSingle || !scp.isMobileLayout() {
+			if isSingle || atomic.CompareAndSwapInt32(&scp.refreshPending, 0, 1) {
+				fyne.Do(func() {
+					atomic.StoreInt32(&scp.refreshPending, 0)
+					scp.refreshRastersDirect()
+					if isSingle {
+						scp.runblockButton.SetIcon(theme.MediaPlayIcon())
+						scp.running = false
+						scp.updateTriggerStateStopped()
+					}
+				})
+			}
+			return
+		}
+
+		const mobileMinRefreshInterval = 33 * time.Millisecond
+		if atomic.CompareAndSwapInt32(&scp.refreshPending, 0, 1) {
+			elapsed := time.Duration(time.Now().UnixNano() - scp.lastAutoRefreshNs.Load())
+			doRefresh := func() {
+				scp.lastAutoRefreshNs.Store(time.Now().UnixNano())
 				atomic.StoreInt32(&scp.refreshPending, 0)
 				scp.refreshRastersDirect()
-				if isSingle {
-					scp.runblockButton.SetIcon(theme.MediaPlayIcon())
-					scp.running = false
-					scp.updateTriggerStateStopped()
-				}
-			})
+			}
+			if elapsed >= mobileMinRefreshInterval {
+				fyne.Do(doRefresh)
+			} else {
+				time.AfterFunc(mobileMinRefreshInterval-elapsed, func() {
+					fyne.Do(doRefresh)
+				})
+			}
 		}
 	})
 

@@ -121,22 +121,36 @@ func (scp *ScpDesc) updateAcquisitionParameters() {
 		}
 
 		scp.psControl.SetMaxScreenTime(reqScreenTime)
-		if scp.ftScopeSignalScreen != nil {
-			screenWidth := float64(scp.ftScopeSignalScreen.Bounds().Dx()-1) * sampleMultiplier
-			if screenWidth > 1000000 {
-				screenWidth = 1000000
-			}
-			scp.psControl.SetScopeScreenWidth(screenWidth)
-		} else {
-			screenWidth := scp.estimateFtSignalWidth() * sampleMultiplier
-			if screenWidth > 1000000 {
-				screenWidth = 1000000
-			}
-			scp.psControl.SetScopeScreenWidth(screenWidth)
-		}
+		scp.psControl.SetScopeScreenWidth(scp.ftTargetScreenWidth(sampleMultiplier))
 	}
 	scp.updateDftDataCollectionTime()
 	scp.updateStreamButtonVisibility()
+}
+
+func (scp *ScpDesc) ftTargetScreenWidth(sampleMultiplier float64) float64 {
+	var rawWidth float64
+	if scp.ftScopeSignalScreen != nil {
+		rawWidth = float64(scp.ftScopeSignalScreen.Bounds().Dx() - 1)
+	} else {
+		rawWidth = scp.estimateFtSignalWidth()
+	}
+	if scp.isMobileLayout() && rawWidth > 640 {
+		if scp.Window != nil && scp.Window.Canvas() != nil {
+			if scale := float64(scp.Window.Canvas().Scale()); scale > 1.0 {
+				rawWidth /= scale
+			}
+		}
+		if rawWidth < 640 {
+			rawWidth = 640
+		} else if rawWidth > 900 {
+			rawWidth = 900
+		}
+	}
+	screenWidth := rawWidth * sampleMultiplier
+	if screenWidth > 1000000 {
+		screenWidth = 1000000
+	}
+	return screenWidth
 }
 
 func (scp *ScpDesc) estimateFtSignalWidth() float64 {

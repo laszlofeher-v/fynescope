@@ -3,6 +3,7 @@ package netcontrol
 import (
 	"net"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -947,6 +948,157 @@ func TestClient_ShowDisplayStatus(t *testing.T) {
 		}
 	default:
 		t.Fatal("ShowDisplayStatus did not invoke the registered callback")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TestClient_MetadataCaching — Cached getters avoid redundant RPCs, errors not cached
+// ---------------------------------------------------------------------------
+
+func TestClient_MetadataCaching(t *testing.T) {
+	srv, mock := startTestServer(t)
+	c := dialTestClientTyped(t, srv)
+
+	// Errors must not be cached before a successful call.
+	mock.mu.Lock()
+	mock.errRanges = net.ErrClosed
+	mock.errOffset = net.ErrClosed
+	mock.errMinMax = net.ErrClosed
+	mock.mu.Unlock()
+
+	if _, err := c.ChannelRanges(genericps.ChA); err == nil {
+		t.Fatal("expected error from ChannelRanges when mock has error")
+	}
+	if _, _, err := c.GetAnalogueOffset(1000, genericps.Dc); err == nil {
+		t.Fatal("expected error from GetAnalogueOffset when mock has error")
+	}
+	if _, _, err := c.MinMaxValues(); err == nil {
+		t.Fatal("expected error from MinMaxValues when mock has error")
+	}
+
+	mock.mu.Lock()
+	mock.errRanges = nil
+	mock.errOffset = nil
+	mock.errMinMax = nil
+	mock.lastStreamEnabled = true
+	mock.mu.Unlock()
+
+	c.PrefetchMetadata()
+
+	ranges, err := c.ChannelRanges(genericps.ChA)
+	if err != nil || len(ranges) != 4 {
+		t.Fatalf("ChannelRanges failed: %v, %v", ranges, err)
+	}
+	maxV, minV, err := c.GetAnalogueOffset(1000, genericps.Dc)
+	if err != nil || maxV != 5.0 || minV != -5.0 {
+		t.Fatalf("GetAnalogueOffset failed: %v %v %v", maxV, minV, err)
+	}
+
+	// Mutate mock values and shut down server; subsequent cached calls must still succeed with cached values.
+	mock.mu.Lock()
+	mock.mockChannelRanges = []int32{999}
+	mock.mockOffsetMax = 99
+	mock.mockMinVal = 0
+	mock.mockMaxRate = 42
+	mock.lastStreamEnabled = false
+	mock.mockIsDemo = false
+	mock.mockEtsInterleave = 99
+	mock.mockBatchSerialInfo = "CHANGED"
+	mock.mu.Unlock()
+
+	srv.Close()
+
+	if gotRanges, err := c.ChannelRanges(genericps.ChA); err != nil || len(gotRanges) != 4 || gotRanges[0] != 100 {
+		t.Fatalf("expected cached ChannelRanges, got %v (err=%v)", gotRanges, err)
+	}
+	if gotMax, _, err := c.GetAnalogueOffset(1000, genericps.Dc); err != nil || gotMax != 5.0 {
+		t.Fatalf("expected cached GetAnalogueOffset 5.0, got %v (err=%v)", gotMax, err)
+	}
+	if gotMin, gotMax, err := c.MinMaxValues(); err != nil || gotMin != -32768 || gotMax != 32767 {
+		t.Fatalf("expected cached MinMaxValues, got (%d,%d, err=%v)", gotMin, gotMax, err)
+	}
+	if !c.GetStreamEnabled() {
+		t.Fatal("expected cached GetStreamEnabled == true")
+	}
+	c.SetStreamEnabled(false)
+	if c.GetStreamEnabled() {
+		t.Fatal("expected SetStreamEnabled(false) to update cache")
+	}
+	if !c.IsDemo() {
+		t.Fatal("expected cached IsDemo == true")
+	}
+	if c.GetMaxSamplingRate() != 1000000000 {
+		t.Fatalf("expected cached GetMaxSamplingRate 1000000000, got %d", c.GetMaxSamplingRate())
+	}
+	if maxI, maxC := c.GetEtsLimits(); maxI != 4 || maxC != 10 {
+		t.Fatalf("expected cached GetEtsLimits (4,10), got (%d,%d)", maxI, maxC)
+	}
+	if sn, err := c.UnitBatchAndSerialInfo(); err != nil || sn != "ABC12345" {
+		t.Fatalf("expected cached UnitBatchAndSerialInfo ABC12345, got %q (err=%v)", sn, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TestClient_FrameCoalescingAndPriorityRPC — Slow client drops stale frames, RPC stays responsive
+// ---------------------------------------------------------------------------
+
+func TestClient_FrameCoalescingAndPriorityRPC(t *testing.T) {
+	srv, mock := startTestServer(t)
+	c := dialTestClientTyped(t, srv)
+
+	waitForCondition(t, 500*time.Millisecond, 10*time.Millisecond, func() bool {
+		return srv.ClientCount() == 1
+	})
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var seen []int16
+
+	c.SetRefreshCallback(func(buffers [][]int16, _ [][]int16, _ [][]int16, _ int64, _ float64, _ float64) {
+		val := buffers[0][0]
+		mu.Lock()
+		first := len(seen) == 0
+		seen = append(seen, val)
+		mu.Unlock()
+		if first {
+			close(started)
+			<-release
+		}
+	})
+
+	// Trigger frame 0 and wait until client telemetryWorker is inside callback.
+	mock.CallRefreshCallback([][]int16{{0}}, nil, nil, 0, 0, 1e-6)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first frame never arrived")
+	}
+
+	// Send frames 1..20 while callback is blocked; latest frame (20) must overwrite earlier pending frames.
+	for i := int16(1); i <= 20; i++ {
+		mock.CallRefreshCallback([][]int16{{i}}, nil, nil, 0, 0, 1e-6)
+	}
+
+	// Priority RPC must still complete rapidly while telemetryWorker is blocked.
+	if info := c.GetInfo(); info != "PicoScope 2206B" {
+		t.Fatalf("expected GetInfo PicoScope 2206B, got %q", info)
+	}
+
+	// Allow frame 20 time to coalesce over the TCP stream, then unblock callback.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	waitForCondition(t, 2*time.Second, 10*time.Millisecond, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) >= 2 && seen[len(seen)-1] == 20
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) >= 21 {
+		t.Fatalf("expected intermediate frames to coalesce, saw all %d frames: %v", len(seen), seen)
 	}
 }
 
