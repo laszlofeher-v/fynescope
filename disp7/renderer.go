@@ -50,7 +50,20 @@ func (d7rend *disp7ArrayRenderer) refreshLabel() {
 	text.Color = d7rend.d7array.onColor
 }
 
+func colorsEqual(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ar, ag, ab, aa := a.RGBA()
+	br, bg, bb, ba := b.RGBA()
+	return ar == br && ag == bg && ab == bb && aa == ba
+}
+
 func (d7rend *disp7ArrayRenderer) Refresh() {
+	d7rend.refresh(true)
+}
+
+func (d7rend *disp7ArrayRenderer) refresh(notify bool) {
 	d7rend.d7array.OffColor = theme.Color(theme.ColorNameBackground)
 	segmentWidth := d7rend.d7array.segmentWidth
 	if d7rend.d7array.unit != nil {
@@ -62,10 +75,10 @@ func (d7rend *disp7ArrayRenderer) Refresh() {
 	if d7rend.d7array.signed == Signed {
 		d7rend.refreshSign()
 	}
-	d7rend.refreshNumber(segmentWidth)
+	d7rend.refreshNumber(segmentWidth, notify)
 }
 
-func (d7rend *disp7ArrayRenderer) refreshNumber(segmentWidth float32) {
+func (d7rend *disp7ArrayRenderer) refreshNumber(segmentWidth float32, notify bool) {
 	trailing := d7rend.d7array.trailingZeroesOn
 	showDigitFrom := len(d7rend.d7array.digits) - 1
 	if !trailing {
@@ -77,42 +90,58 @@ func (d7rend *disp7ArrayRenderer) refreshNumber(segmentWidth float32) {
 			}
 		}
 	}
+	var dirty []fyne.CanvasObject
+	newWidth := segmentWidth / 2
 	for i := numberIndex; i < len(d7rend.objects); i++ {
 		digitIndex := (i - numberIndex) / (numOfSegments + 1) // 7 segments + 1 dp
 		val := d7rend.d7array.digits[digitIndex].val
-		var color color.Color
+		var segColor color.Color
 		if showDigitFrom >= digitIndex {
-			color = d7rend.d7array.onColor
+			segColor = d7rend.d7array.onColor
 		} else {
-			color = d7rend.d7array.OffColor
+			segColor = d7rend.d7array.OffColor
 		}
 		switch so := d7rend.objects[i].(type) {
 		case *canvas.Line:
-			so.StrokeWidth = segmentWidth / 2
+			var targetColor color.Color
 			if segments[val][(i-numberIndex)%8] {
 				if digitIndex == d7rend.d7array.digitCursor {
-					so.StrokeColor = d7rend.d7array.CursorColor
+					targetColor = d7rend.d7array.CursorColor
 				} else {
-					so.StrokeColor = color
+					targetColor = segColor
 				}
 			} else {
-				so.StrokeColor = d7rend.d7array.OffColor
+				targetColor = d7rend.d7array.OffColor
 			}
-			fyne.Do(so.Refresh)
+			if notify && (so.StrokeWidth != newWidth || !colorsEqual(so.StrokeColor, targetColor)) {
+				dirty = append(dirty, so)
+			}
+			so.StrokeWidth = newWidth
+			so.StrokeColor = targetColor
 		case *canvas.Circle:
 			if d7rend.d7array.dpPos >= 0 {
-				so.StrokeWidth = segmentWidth / 2
+				var targetColor color.Color
 				if digitIndex > 0 && digitIndex == d7rend.d7array.dpPos {
-					so.StrokeColor = d7rend.d7array.onColor
-					so.FillColor = d7rend.d7array.onColor
+					targetColor = d7rend.d7array.onColor
 				} else {
-					so.StrokeColor = d7rend.d7array.OffColor
-					so.FillColor = d7rend.d7array.OffColor
+					targetColor = d7rend.d7array.OffColor
 				}
+				if notify && (so.StrokeWidth != newWidth || !colorsEqual(so.StrokeColor, targetColor) || !colorsEqual(so.FillColor, targetColor)) {
+					dirty = append(dirty, so)
+				}
+				so.StrokeWidth = newWidth
+				so.StrokeColor = targetColor
+				so.FillColor = targetColor
 			}
-			fyne.Do(so.Refresh)
 		default:
 		}
+	}
+	if notify && len(dirty) > 0 {
+		fyne.Do(func() {
+			for _, obj := range dirty {
+				obj.Refresh()
+			}
+		})
 	}
 }
 
@@ -222,6 +251,6 @@ func (d7 *DigitArray) CreateRenderer() fyne.WidgetRenderer {
 	}
 	objects[signIndexMinus] = canvas.NewLine(col)
 	objects[signIndexPlus] = canvas.NewLine(col)
-	r.Refresh()
+	r.refresh(false)
 	return r
 }

@@ -114,6 +114,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 			if scp.extgenWindow == nil {
 				scp.extgenWindow = scp.App.NewWindow("External Generator")
 				scp.controlTab.Remove(scp.extgenTab)
+				scp.controlTab.SelectIndex(ftTabIndex)
 
 				// Create completely new UI tree for the undocked window to avoid Fyne canvas crashes
 				newLayout := scp.newExtGenTab(false)
@@ -123,12 +124,12 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 
 				scp.extgenWindow.SetOnClosed(func() {
 					// Re-dock
+					scp.extgenWindow = nil
 					// Recreate the docked UI tree to sync with any settings changed while undocked
 					scp.extgenLayout.RemoveAll()
 					scp.extgenLayout.Add(scp.newExtGenTab(true))
 					scp.extgenTab.Content = scp.extgenLayout
 					scp.dockTab(scp.extgenTab)
-					scp.extgenWindow = nil
 				})
 
 				scp.extgenWindow.Show()
@@ -137,6 +138,11 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 			}
 		})
 		addToTest(undockButton, "extGenUndockBtn", extgenTabIndex)
+	}
+
+	targetWin := scp.Window
+	if !undockable && scp.extgenWindow != nil {
+		targetWin = scp.extgenWindow
 	}
 
 	createChannelColumn := func(chIdx int, scpiCh scpi.ChType) *fyne.Container {
@@ -223,7 +229,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 		frequency, _ := disp7.NewCustomDisp7Array(disp7Width, 0,
 			int(maxFreq),
 			int(minFreq),
-			disp7.UnSigned, disp7.NoTrailingZeroes, scp.Window,
+			disp7.UnSigned, disp7.NoTrailingZeroes, targetWin,
 			color.White,
 			disp7.ReadWrite, fontScale*disp7.DefaultDigitWidth,
 			fontScale*disp7.DeafultDigitHeight, 1,
@@ -246,7 +252,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 		}
 
 		amp, _ := disp7.NewCustomDisp7Array(5, 3, maxV, 0,
-			disp7.SignedHidden, disp7.NoTrailingZeroes, scp.Window,
+			disp7.SignedHidden, disp7.NoTrailingZeroes, targetWin,
 			color.White,
 			disp7.ReadWrite, fontScale*disp7.DefaultDigitWidth,
 			fontScale*disp7.DeafultDigitHeight, 1,
@@ -266,7 +272,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 		}
 
 		offset, _ := disp7.NewCustomDisp7Array(5, 3, maxV, -maxV,
-			disp7.Signed, disp7.NoTrailingZeroes, scp.Window,
+			disp7.Signed, disp7.NoTrailingZeroes, targetWin,
 			color.White,
 			disp7.ReadWrite, fontScale*disp7.DefaultDigitWidth,
 			fontScale*disp7.DeafultDigitHeight, 1,
@@ -286,7 +292,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 		}
 
 		phase, _ := disp7.NewCustomDisp7Array(4, 1, 3600, 0,
-			disp7.UnSigned, disp7.NoTrailingZeroes, scp.Window,
+			disp7.UnSigned, disp7.NoTrailingZeroes, targetWin,
 			color.White,
 			disp7.ReadWrite, fontScale*disp7.DefaultDigitWidth,
 			fontScale*disp7.DeafultDigitHeight, 1,
@@ -316,7 +322,7 @@ func (scp *ScpDesc) newExtGenTab(undockable bool) *fyne.Container {
 		}
 
 		impedanceOhmsWidget, _ := disp7.NewCustomDisp7Array(5, 0, 10000, 1,
-			disp7.UnSigned, disp7.NoTrailingZeroes, scp.Window,
+			disp7.UnSigned, disp7.NoTrailingZeroes, targetWin,
 			color.White,
 			disp7.ReadWrite, fontScale*disp7.DefaultDigitWidth,
 			fontScale*disp7.DeafultDigitHeight, 1,

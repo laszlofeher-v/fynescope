@@ -151,3 +151,21 @@ func TestFtTargetScreenWidthMobile(t *testing.T) {
 		assert.Equal(t, 2100.0, deskWidth)
 	}
 }
+
+func TestIsWindowOpenControl(t *testing.T) {
+	windowControls := []string{
+		"timeZoomButton",
+		"extGenUndockBtn",
+		"filterUndockBtn",
+		"awgPatternGenBtn",
+		"demoGenUndockBtnMain",
+	}
+	for _, name := range windowControls {
+		assert.True(t, isWindowOpenControl(name), "expected %q to be treated as window-opening control", name)
+	}
+
+	regularControls := []string{"ftFunc", "runblockButton", "extGenFreqId", ""}
+	for _, name := range regularControls {
+		assert.False(t, isWindowOpenControl(name), "did not expect %q to be treated as window-opening control", name)
+	}
+}

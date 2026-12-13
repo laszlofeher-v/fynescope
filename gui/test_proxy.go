@@ -509,6 +509,15 @@ func randKey(name string) bool {
 		return false
 	}
 }
+func isWindowOpenControl(name string) bool {
+	switch name {
+	case "timeZoomButton", "genAwgEditorBtn", "demoAwgEditorBtn", "awgPatternGenBtn", "demoGenUndockBtnMain":
+		return true
+	default:
+		return strings.HasSuffix(name, "UndockBtn")
+	}
+}
+
 func internalTap(name string, isFuzzer bool) bool {
 	controlsMtx.RLock()
 	ctrl, ok := controls[name]
@@ -608,7 +617,7 @@ func internalTap(name string, isFuzzer bool) bool {
 			c.Tapped(&fyne.PointEvent{AbsolutePosition: fyne.Position{X: 0, Y: 0}, Position: fyne.Position{X: 0, Y: 0}})
 		}
 		var res bool
-		if isFuzzer && name == "timeZoomButton" {
+		if isFuzzer && isWindowOpenControl(name) {
 			// Opening a window must not overlap any other fuzzer event.
 			fuzzerEventMtx.Lock()
 			res = doEventUnlocked(tapFn)
@@ -1517,7 +1526,8 @@ func (scp *ScpDesc) Random(duration time.Duration, programVersion string, buildD
 			}
 		}
 
-		if len(subWindows) > 0 && rand.Intn(100) < 5 {
+		const maxFuzzerSubWindows = 3
+		if len(subWindows) >= maxFuzzerSubWindows || (len(subWindows) > 0 && rand.Intn(100) < 5) {
 			ready := make(chan bool, 1)
 			go func() {
 				ready <- randCloseWindow(scp)

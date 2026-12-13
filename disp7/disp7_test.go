@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"github.com/stretchr/testify/assert"
 )
@@ -775,4 +776,31 @@ func TestScrolled(t *testing.T) {
 	assert.Equal(t, 5555, disp.Value, "Scroll should do nothing when readonly")
 	disp.Scrolled(&fyne.ScrollEvent{Scrolled: fyne.NewDelta(0, -1)})
 	assert.Equal(t, 5555, disp.Value, "Scroll should do nothing when readonly")
+}
+
+func TestRendererInitialStateAndBatchedRefresh(t *testing.T) {
+	disp := createTestDisplay(t, 3, 1, 999, 0, UnSigned)
+	disp.SetValue(12) // "01.2" -> digits[0]=2, digits[1]=1, digits[2]=0
+
+	rend := disp.CreateRenderer().(*disp7ArrayRenderer)
+	expectedWidth := disp.segmentWidth / 2
+
+	// CreateRenderer must populate initial stroke widths and colors without needing Refresh().
+	segA0 := rend.Objects()[numberIndex].(*canvas.Line)
+	assert.Equal(t, expectedWidth, segA0.StrokeWidth)
+	assert.Equal(t, disp.onColor, segA0.StrokeColor, "digit 0 ('2') segment A should be lit")
+
+	segF0 := rend.Objects()[numberIndex+5].(*canvas.Line)
+	assert.True(t, colorsEqual(disp.OffColor, segF0.StrokeColor), "digit 0 ('2') segment F should be off")
+
+	dp1 := rend.Objects()[numberIndex+(numOfSegments+1)+numOfSegments].(*canvas.Circle)
+	assert.Equal(t, disp.onColor, dp1.FillColor, "decimal point at dpPos=1 should be lit")
+
+	// Updating value and calling Refresh must update changed segments cleanly.
+	disp.SetValue(80) // "08.0" -> digits[0]=0 (segment F is now ON, G is OFF)
+	rend.Refresh()
+
+	assert.True(t, colorsEqual(disp.onColor, segF0.StrokeColor), "digit 0 ('0') segment F should turn on after Refresh")
+	segG0 := rend.Objects()[numberIndex+6].(*canvas.Line)
+	assert.True(t, colorsEqual(disp.OffColor, segG0.StrokeColor), "digit 0 ('0') segment G should turn off after Refresh")
 }

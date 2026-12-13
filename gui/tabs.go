@@ -50,7 +50,7 @@ func (scp *ScpDesc) handleTabTransition(prevTab, newTab int) {
 			scp.suppressGenPanelApply = false
 		}
 
-		if scp.extgenLayout != nil && scp.ExtGenEnabled {
+		if scp.extgenLayout != nil && scp.ExtGenEnabled && scp.extgenWindow == nil {
 			scp.extgenLayout.RemoveAll()
 			scp.extgenLayout.Add(scp.newExtGenTab(!scp.isMobileLayout()))
 		}
